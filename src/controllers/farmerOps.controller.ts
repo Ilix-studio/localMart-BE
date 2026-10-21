@@ -5,6 +5,8 @@ import prisma from "../config/prisma";
 import { verifyFirebaseIdToken } from "../services/firebase.service";
 import {
   canOperate,
+  confirmPartner,
+  farmerRepo,
   signPartnerToken,
 } from "../services/partner.service";
 import {
@@ -302,12 +304,27 @@ export const updateCrop = asyncHandler(
 );
 
 /**
- * @desc    Remove a crop record
+ * @desc    Remove a crop record, once the farmer proves it's them: their
+ *          password, or a fresh phone-OTP (or Google) sign-in token
  * @route   DELETE /api/farmers/me/crops/:id
+ * @body    { password } | { idToken }
  * @access  Farmer
  */
 export const deleteCrop = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
+    const confirmed = await confirmPartner(farmerRepo, String(req.auth?.id), {
+      password: req.body?.password,
+      idToken: req.body?.idToken,
+    });
+    if (!confirmed.ok) {
+      res.status(confirmed.status).json({
+        success: false,
+        message: confirmed.message,
+        code: confirmed.code,
+      });
+      return;
+    }
+
     const { count } = await prisma.farmerCrop.deleteMany({
       where: { id: String(req.params.id), farmerId: String(req.auth?.id) },
     });

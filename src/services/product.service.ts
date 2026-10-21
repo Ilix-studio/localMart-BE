@@ -1,19 +1,12 @@
 import type { Prisma } from "../generated/prisma/client";
+import type { ProductWithVariants } from "../models/product.model";
+import { Offer, Terms, offerStock, offersOf } from "./offer.service";
 import {
   CATEGORY_SLUGS,
   CATEGORY_SLUG_VALUES,
   CategorySlug,
   LOW_STOCK_THRESHOLD,
 } from "../types/catalog.types";
-
-/** Variants come back in the order the merchant listed them. */
-export const PRODUCT_INCLUDE = {
-  variants: { orderBy: { position: "asc" } },
-} satisfies Prisma.ProductInclude;
-
-export type ProductWithVariants = Prisma.ProductGetPayload<{
-  include: typeof PRODUCT_INCLUDE;
-}>;
 
 export type RestaurantRow = Prisma.RestaurantGetPayload<object>;
 
@@ -27,6 +20,24 @@ export interface ProductVariantInput {
   stockCount: number;
 }
 
+/** One seller's offer, as the shopper picks between them. */
+export interface SellerDto {
+  /** What POST /api/cart/items takes as `sellerId`. Null: Local Mart's own stock. */
+  sellerId: string | null;
+  name: string;
+  area?: string;
+  /** False while the shop isn't taking orders; its items can't be checked out. */
+  isOpen: boolean;
+  /** Fixed-pack price and stock. */
+  price?: number;
+  stockCount?: number;
+  /** The sizes this seller sells, in the catalogue's order. */
+  variants?: { id: string; label: string; price: number; stockCount: number }[];
+  totalStock: number;
+  /** Has stock and is taking orders. */
+  isAvailable: boolean;
+}
+
 /**
  * Wire shape for a product.
  *
@@ -35,6 +46,11 @@ export interface ProductVariantInput {
  * already read that shape from their mock data, so swapping them onto the API
  * is an import change rather than a rewrite. Database internals stay
  * server-side.
+ *
+ * Price and stock summarise every seller, for the product card: each price is
+ * the lowest among sellers with stock (among all of them while none has any),
+ * and each count is the sum. `sellers` has each one's own terms, for the
+ * product page where the shopper picks who to buy from.
  */
 export interface ProductDto {
   id: string;
@@ -49,7 +65,7 @@ export interface ProductDto {
   origin?: string;
   useFor?: string;
   requiresPrescription?: boolean;
-  /** False once retired or hidden by its merchant. Public lists never include these. */
+  /** False once an admin retires it. Public lists never include these. */
   isActive: boolean;
   /** Derived server-side so every client agrees on what sold out means. */
   totalStock: number;
@@ -57,19 +73,55 @@ export interface ProductDto {
   isLowStock: boolean;
   /** Has stock to sell. The inverse of `isSoldOut`, named for the catalog filter. */
   isAvailable: boolean;
+  sellers: SellerDto[];
 }
 
-/** Stock on hand, summed across variants when the product has them. */
-export const totalStock = (product: ProductWithVariants): number =>
-  product.variants.length > 0
-    ? product.variants.reduce((sum, v) => sum + v.stockCount, 0)
-    : (product.stockCount ?? 0);
+/** The lowest price among `terms` with stock (or among all, when none has any), and their summed stock. */
+const summarise = (
+  terms: Terms[],
+  fallback: Prisma.Decimal | null,
+): { price?: number; stockCount: number } => {
+  const stocked = terms.filter((t) => t.stockCount > 0);
+  const lowest = (stocked.length > 0 ? stocked : terms).reduce<Prisma.Decimal | null>(
+    (min, t) => (min === null || t.price.lessThan(min) ? t.price : min),
+    null,
+  ) ?? fallback;
+  return {
+    ...(lowest === null ? {} : { price: Number(lowest) }),
+    stockCount: terms.reduce((sum, t) => sum + t.stockCount, 0),
+  };
+};
 
-export const isSoldOut = (product: ProductWithVariants): boolean =>
-  totalStock(product) === 0;
+const toSellerDto = (product: ProductWithVariants, offer: Offer): SellerDto => {
+  const stock = offerStock(offer);
+  const terms =
+    product.variants.length > 0
+      ? {
+          variants: product.variants.flatMap((v) => {
+            const t = offer.sizes.get(v.variantId);
+            return t
+              ? [{ id: v.variantId, label: v.label, price: Number(t.price), stockCount: t.stockCount }]
+              : [];
+          }),
+        }
+      : offer.fixed
+        ? { price: Number(offer.fixed.price), stockCount: offer.fixed.stockCount }
+        : {};
+
+  return {
+    sellerId: offer.seller.id,
+    name: offer.seller.name,
+    ...(offer.seller.area ? { area: offer.seller.area } : {}),
+    isOpen: offer.seller.isOpen,
+    ...terms,
+    totalStock: stock,
+    isAvailable: stock > 0 && offer.seller.isOpen,
+  };
+};
 
 export const toProductDto = (product: ProductWithVariants): ProductDto => {
-  const total = totalStock(product);
+  const offers = offersOf(product);
+  const total = offers.reduce((sum, o) => sum + offerStock(o), 0);
 
   return {
     id: product.productId,
@@ -79,17 +131,19 @@ export const toProductDto = (product: ProductWithVariants): ProductDto => {
     subCategory: product.subCategory,
     ...(product.variants.length > 0
       ? {
-          variants: product.variants.map((v) => ({
-            id: v.variantId,
-            label: v.label,
-            price: Number(v.price),
-            stockCount: v.stockCount,
-          })),
+          variants: product.variants.map((v) => {
+            const sizes = offers.flatMap((o) => {
+              const t = o.sizes.get(v.variantId);
+              return t ? [t] : [];
+            });
+            const { price, stockCount } = summarise(sizes, v.price);
+            return { id: v.variantId, label: v.label, price: price ?? Number(v.price), stockCount };
+          }),
         }
-      : {
-          price: product.price === null ? undefined : Number(product.price),
-          stockCount: product.stockCount ?? undefined,
-        }),
+      : summarise(
+          offers.flatMap((o) => (o.fixed ? [o.fixed] : [])),
+          product.price,
+        )),
     ...(product.pack ? { pack: product.pack } : {}),
     ...(product.origin ? { origin: product.origin } : {}),
     ...(product.useFor ? { useFor: product.useFor } : {}),
@@ -99,6 +153,7 @@ export const toProductDto = (product: ProductWithVariants): ProductDto => {
     isSoldOut: total === 0,
     isLowStock: total > 0 && total <= LOW_STOCK_THRESHOLD,
     isAvailable: total > 0,
+    sellers: offers.map((o) => toSellerDto(product, o)),
   };
 };
 
@@ -132,52 +187,6 @@ export const isCategorySlug = (value: unknown): value is CategorySlug =>
   typeof value === "string" &&
   CATEGORY_SLUG_VALUES.includes(value as CategorySlug);
 
-export interface ProductQuery {
-  category?: string;
-  subCategory?: string;
-  /** "true" hides anything with no stock left. */
-  inStock?: string;
-  /** Case-insensitive substring match on the name. */
-  search?: string;
-}
-
-/**
- * Turns query-string parameters into a Prisma filter.
- *
- * Only ever reads a fixed set of keys. Spreading `req.query` straight into a
- * filter would let a caller reach columns the route never meant to expose.
- */
-export const buildProductFilter = (
-  query: ProductQuery,
-): Prisma.ProductWhereInput => {
-  const filter: Prisma.ProductWhereInput = { isActive: true };
-
-  if (isCategorySlug(query.category)) {
-    filter.category = query.category;
-  }
-  if (typeof query.subCategory === "string" && query.subCategory.trim()) {
-    filter.subCategory = query.subCategory.trim();
-  }
-  if (typeof query.search === "string" && query.search.trim()) {
-    filter.name = { contains: query.search.trim(), mode: "insensitive" };
-  }
-
-  return filter;
-};
-
-/**
- * Drops sold-out products after the query.
- *
- * Done here rather than in SQL because stock lives in two shapes — a
- * top-level count or a sum across variants — and expressing that as one
- * query means an aggregation for what is a cheap pass over a page of rows.
- */
-export const applyStockFilter = (
-  products: ProductWithVariants[],
-  inStock?: string,
-): ProductWithVariants[] =>
-  inStock === "true" ? products.filter((p) => !isSoldOut(p)) : products;
-
 /**
  * How the catalog treats stock.
  *
@@ -198,38 +207,6 @@ export const resolveCatalogMode = (
   if (override === "preview" || override === "live") return override;
   return anyStocked ? "live" : "preview";
 };
-
-/** True if any product, or any size of one, has stock. */
-export const hasAnyStock = async (
-  db: Pick<typeof import("../config/prisma").default, "product" | "productVariant">,
-): Promise<boolean> => {
-  const [fixed, sized] = await Promise.all([
-    db.product.findFirst({
-      where: { isActive: true, stockCount: { gt: 0 } },
-      select: { id: true },
-    }),
-    db.productVariant.findFirst({
-      where: { stockCount: { gt: 0 }, product: { isActive: true } },
-      select: { id: true },
-    }),
-  ]);
-  return Boolean(fixed || sized);
-};
-
-/** Fields a caller may set on a product. Anything else is ignored. */
-export const WRITABLE_PRODUCT_FIELDS = [
-  "name",
-  "image",
-  "category",
-  "subCategory",
-  "price",
-  "stockCount",
-  "pack",
-  "origin",
-  "useFor",
-  "requiresPrescription",
-  "isActive",
-] as const;
 
 export const WRITABLE_RESTAURANT_FIELDS = [
   "name",
@@ -263,37 +240,9 @@ const pick = (
   return picked;
 };
 
-/**
- * Copies only writable fields off a request body.
- *
- * An allowlist, not a denylist: `merchant` and `productId` must never be
- * settable by a caller, or one merchant could reassign another's stock.
- * Variants are not here — they go through `normaliseVariants`.
- */
-export const pickProductFields = (
-  body: Record<string, unknown>,
-): Record<string, unknown> => pick(body, WRITABLE_PRODUCT_FIELDS);
-
 export const pickRestaurantFields = (
   body: Record<string, unknown>,
 ): Record<string, unknown> => pick(body, WRITABLE_RESTAURANT_FIELDS);
-
-/** Normalises client variants (`id`) to the stored shape (`variantId`). */
-export const normaliseVariants = (
-  variants: unknown,
-): ProductVariantInput[] | undefined => {
-  if (!Array.isArray(variants)) return undefined;
-  return variants.map((v) => ({
-    variantId: String(v.variantId ?? v.id ?? "").trim(),
-    label: String(v.label ?? "").trim(),
-    price: Number(v.price),
-    stockCount: Number(v.stockCount ?? 0),
-  }));
-};
-
-/** Nested-create input for a product's variants, in the order given. */
-export const variantRows = (variants: ProductVariantInput[]) =>
-  variants.map((v, position) => ({ ...v, position }));
 
 /** A product as it would stand after a write, whether new or merged. */
 export interface ProductCandidate {

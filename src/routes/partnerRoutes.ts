@@ -89,6 +89,7 @@ export const createPartnerRouter = (
     protect,
     authorize(ROLES.ADMIN),
     requireDesignation(
+      ADMIN_DESIGNATIONS.CEO,
       ADMIN_DESIGNATIONS.SUPER_ADMIN,
       ADMIN_DESIGNATIONS.MANAGER,
     ),

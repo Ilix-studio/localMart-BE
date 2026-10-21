@@ -20,12 +20,12 @@ router.post("/login", loginAdmin);
 // Signed-in admins
 router.get("/me", protect, authorize(ROLES.ADMIN), getAdminProfile);
 
-// Super-Admin only: every admin account is a privileged view.
+// CEO and Super-Admin only: every admin account is a privileged view.
 router.get(
   "/accounts",
   protect,
   authorize(ROLES.ADMIN),
-  requireDesignation(ADMIN_DESIGNATIONS.SUPER_ADMIN),
+  requireDesignation(ADMIN_DESIGNATIONS.CEO, ADMIN_DESIGNATIONS.SUPER_ADMIN),
   listAdmins,
 );
 

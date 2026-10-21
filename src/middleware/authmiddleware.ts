@@ -69,6 +69,15 @@ export const protect = asyncHandler(
 );
 
 /**
+ * The caller `protect` verified. For handlers behind `protect`: throws rather
+ * than acting as nobody if a route forgot to mount it.
+ */
+export const authOf = (req: AuthedRequest): JwtPayload => {
+  if (!req.auth) throw ErrorResponse.unauthorized();
+  return req.auth;
+};
+
+/**
  * Restricts a route to the given roles. Always mount after `protect`.
  *
  * `authorize(ROLES.ADMIN)` — admins only

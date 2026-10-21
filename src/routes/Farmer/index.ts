@@ -1,3 +1,4 @@
+import { listCultivation } from "../../controllers/cultivation.controller";
 import farmerController from "../../controllers/farmer.controller";
 import {
   addCrop,
@@ -19,6 +20,9 @@ const router = createPartnerRouter(farmerController, ROLES.FARMER, {
 // Phone-OTP sign-in, alongside email/password and Google.
 router.post("/auth/phone", loginWithPhone);
 router.get("/crop-catalog", listCropCatalog);
+
+// Admins: every farmer's crops (the cultivation record).
+router.get("/crops", protect, authorize(ROLES.ADMIN), listCultivation);
 
 // Farm details are open to a held farmer: they are part of getting reviewed.
 const farmer = [protect, authorize(ROLES.FARMER)];

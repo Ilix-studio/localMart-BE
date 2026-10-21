@@ -22,9 +22,20 @@ export const ERROR_CODES = {
   NOT_FOUND: "NOT_FOUND",
   ALREADY_EXISTS: "ALREADY_EXISTS",
   VALIDATION_FAILED: "VALIDATION_FAILED",
+  /** The record exists but is in the wrong state for this, e.g. an order already paid. */
+  CONFLICT: "CONFLICT",
+
+  // Cart and checkout
+  OUT_OF_STOCK: "OUT_OF_STOCK",
+
+  // Payments
+  /** A payment callback or webhook whose signature does not match. */
+  PAYMENT_INVALID: "PAYMENT_INVALID",
 
   // Upstream
   FIREBASE_UNAVAILABLE: "FIREBASE_UNAVAILABLE",
+  /** A dependency (payment provider, warehouse key) is not configured or not reachable. */
+  UNAVAILABLE: "UNAVAILABLE",
   INTERNAL: "INTERNAL",
 } as const;
 
@@ -39,12 +50,20 @@ export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
 export class ErrorResponse extends Error implements CustomError {
   public statusCode: number;
   public code: ErrorCode;
+  /** Sent to the client as-is, e.g. per-field validation issues. */
+  public details?: unknown;
 
-  constructor(message: string, statusCode: number, code: ErrorCode) {
-    super(message);
+  constructor(
+    message: string,
+    statusCode: number,
+    code: ErrorCode,
+    { details, cause }: { details?: unknown; cause?: unknown } = {},
+  ) {
+    super(message, { cause });
     this.name = "ErrorResponse";
     this.statusCode = statusCode;
     this.code = code;
+    this.details = details;
     Error.captureStackTrace?.(this, ErrorResponse);
   }
 
@@ -68,8 +87,22 @@ export class ErrorResponse extends Error implements CustomError {
     return new ErrorResponse(message, 409, ERROR_CODES.ALREADY_EXISTS);
   }
 
-  static validation(message = "Validation failed") {
-    return new ErrorResponse(message, 400, ERROR_CODES.VALIDATION_FAILED);
+  static validation(message = "Validation failed", details?: unknown) {
+    return new ErrorResponse(message, 400, ERROR_CODES.VALIDATION_FAILED, {
+      details,
+    });
+  }
+
+  static invalidState(message: string, details?: unknown) {
+    return new ErrorResponse(message, 409, ERROR_CODES.CONFLICT, { details });
+  }
+
+  static outOfStock(message: string) {
+    return new ErrorResponse(message, 409, ERROR_CODES.OUT_OF_STOCK);
+  }
+
+  static unavailable(message: string, cause?: unknown) {
+    return new ErrorResponse(message, 503, ERROR_CODES.UNAVAILABLE, { cause });
   }
 
   static onHold(message: string) {

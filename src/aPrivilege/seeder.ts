@@ -15,7 +15,7 @@ interface SeedSpec {
 }
 
 /**
- * The admin accounts this deployment should have: two managers and one
+ * The admin accounts this deployment should have: the CEO, a manager and a
  * developer.
  *
  * Credentials come from the environment and nothing is hard-coded here — a
@@ -25,10 +25,10 @@ interface SeedSpec {
  */
 const seedSpecs = (): SeedSpec[] => [
   {
-    name: process.env.SEED_MANAGER_1_NAME || "Sid",
-    email: process.env.SEED_MANAGER_1_EMAIL || "",
-    password: process.env.SEED_MANAGER_1_PASSWORD,
-    designation: ADMIN_DESIGNATIONS.MANAGER,
+    name: process.env.SEED_CEO_NAME || "Siddharth",
+    email: process.env.SEED_CEO_EMAIL || "",
+    password: process.env.SEED_CEO_PASSWORD,
+    designation: ADMIN_DESIGNATIONS.CEO,
   },
   {
     name: process.env.SEED_MANAGER_2_NAME || "Kaushik",

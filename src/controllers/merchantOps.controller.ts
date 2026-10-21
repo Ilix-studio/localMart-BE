@@ -4,16 +4,14 @@ import asyncHandler from "express-async-handler";
 import prisma from "../config/prisma";
 import logger from "../utils/logger";
 import { ERROR_CODES } from "../utils/errorResponse";
-import { ORDER_INCLUDE, toOrderDto } from "../services/order.service";
-import {
-  PRODUCT_INCLUDE,
-  toProductDto,
-} from "../services/product.service";
+import { ORDER_INCLUDE } from "../models/order.model";
+import { toOrderDto } from "../services/order.service";
 import { AuthedRequest } from "../types/auth.types";
 import {
   MERCHANT_TRANSITIONS,
   ORDER_STATUS,
   OrderStatus,
+  UNPAID_STATUSES,
 } from "../types/order.types";
 
 const fail = (
@@ -36,7 +34,8 @@ const fail = (
 export const listShopOrders = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
     const orders = await prisma.order.findMany({
-      where: { merchantId: String(req.auth?.id) },
+      // A checkout reaches the shop only once it is paid.
+      where: { merchantId: String(req.auth?.id), status: { notIn: UNPAID_STATUSES } },
       orderBy: { createdAt: "desc" },
       take: 100,
       include: ORDER_INCLUDE,
@@ -145,79 +144,5 @@ export const setShopOpen = asyncHandler(
       data: { isOpen: req.body.isOpen },
     });
     res.status(200).json({ success: true, data: { isOpen: m.isOpen } });
-  },
-);
-
-/**
- * @desc    This merchant's own products, including hidden ones
- * @route   GET /api/products/merchant/stock
- * @access  Approved Merchant
- */
-export const listShopProducts = asyncHandler(
-  async (req: AuthedRequest, res: Response) => {
-    const products = await prisma.product.findMany({
-      where: { merchantId: String(req.auth?.id) },
-      orderBy: { name: "asc" },
-      include: PRODUCT_INCLUDE,
-    });
-    res.status(200).json({
-      success: true,
-      count: products.length,
-      data: products.map(toProductDto),
-    });
-  },
-);
-
-/**
- * @desc    Add or remove stock on one product or one size of it
- * @route   POST /api/products/merchant/stock/:productId/adjust
- * @access  Approved Merchant (own products)
- * @body    { delta: number, variantId?: string }
- *
- * A relative change applied in the database, not a read-then-write of the
- * new total: two taps on the stepper, or a sale landing at the same moment,
- * must add up rather than overwrite each other. Floors at zero.
- */
-export const adjustShopStock = asyncHandler(
-  async (req: AuthedRequest, res: Response) => {
-    const delta = Number(req.body?.delta);
-    if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 10_000) {
-      fail(res, 400, "delta must be a non-zero whole number");
-      return;
-    }
-
-    const merchantId = String(req.auth?.id);
-    const productId = String(req.params.productId);
-    const variantId = req.body?.variantId ? String(req.body.variantId) : undefined;
-
-    const product = await prisma.product.findFirst({
-      where: { productId, merchantId },
-      include: PRODUCT_INCLUDE,
-    });
-    if (!product) {
-      fail(res, 404, "Product not found", ERROR_CODES.NOT_FOUND);
-      return;
-    }
-
-    if (variantId) {
-      const variant = product.variants.find((v) => v.variantId === variantId);
-      if (!variant) {
-        fail(res, 400, `"${variantId}" is not a size of "${productId}"`);
-        return;
-      }
-      await prisma.$executeRaw`UPDATE "ProductVariant" SET "stockCount" = GREATEST(0, "stockCount" + ${delta}) WHERE "id" = ${variant.id}`;
-    } else {
-      if (product.variants.length > 0) {
-        fail(res, 400, "This product is sold in sizes: pass a variantId");
-        return;
-      }
-      await prisma.$executeRaw`UPDATE "Product" SET "stockCount" = GREATEST(0, COALESCE("stockCount", 0) + ${delta}) WHERE "id" = ${product.id}`;
-    }
-
-    const updated = await prisma.product.findUniqueOrThrow({
-      where: { id: product.id },
-      include: PRODUCT_INCLUDE,
-    });
-    res.status(200).json({ success: true, data: toProductDto(updated) });
   },
 );

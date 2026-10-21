@@ -51,13 +51,6 @@ export type OrderWithItems = Order & {
   driver?: Pick<Driver, "id" | "name"> | null;
 };
 
-/** What a caller must include to get a full OrderDto back. */
-export const ORDER_INCLUDE = {
-  items: true,
-  customer: { select: { name: true, phoneNumber: true } },
-  merchant: { select: { id: true, name: true, shopName: true, area: true } },
-} as const;
-
 const toOrderItemDto = (item: OrderItem): OrderItemDto => ({
   productId: item.productId,
   variantId: item.variantId ?? undefined,

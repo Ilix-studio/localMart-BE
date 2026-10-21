@@ -1,148 +1,148 @@
-import { Response } from "express";
+import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
-import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
-import {
-  PRODUCT_INCLUDE,
-  hasAnyStock,
-  resolveCatalogMode,
-  toProductDto,
-} from "../services/product.service";
+import { authOf } from "../middleware/authmiddleware";
+import * as catalog from "../services/catalog.service";
 import { AuthedRequest } from "../types/auth.types";
+import { sendSuccess } from "../utils/apiResponse";
+import { parseRequest } from "../utils/parseRequest";
+import {
+  createProductSchema,
+  listProductsQuery,
+  productParams,
+  stockSyncSchema,
+  updateProductSchema,
+} from "../validators/catalog.validator";
+import { proposalsQuery, reviewProductSchema } from "../validators/listing.validator";
 
-const MAX_SYNC_ROWS = 500;
+// Each handler parses its input, calls the service and responds. A thrown
+// error (ZodError, ErrorResponse, anything else) reaches errorMiddleware
+// through asyncHandler; no handler catches.
+
+/**
+ * @desc    List products, filtered by aisle, shelf, stock or name, a page at a time
+ * @route   GET /api/products?category=grocery&subCategory=dairy-bakery&page=1&limit=100
+ * @access  Public
+ *
+ * `meta.showStock` tells clients whether stock status means anything yet.
+ */
+export const listProducts = asyncHandler(async (req: Request, res: Response) => {
+  const { query } = parseRequest(req, { query: listProductsQuery });
+  const { products, mode, page } = await catalog.listProducts(query);
+  sendSuccess(res, products, {
+    meta: { mode, showStock: mode === "live", ...page },
+  });
+});
+
+/**
+ * @desc    One product with its sizes and the sellers it can be bought from
+ * @route   GET /api/products/:productId
+ * @access  Public
+ *
+ * `sellers[].sellerId` is what POST /api/cart/items takes to buy from that seller.
+ */
+export const getProduct = asyncHandler(async (req: Request, res: Response) => {
+  const { params } = parseRequest(req, { params: productParams });
+  sendSuccess(res, await catalog.getProduct(params.productId));
+});
+
+/**
+ * @desc    Add a product to the catalogue, with Local Mart's own price and stock
+ * @route   POST /api/products
+ * @access  Admin
+ *
+ * Shops then sell it through their own listings; merchants propose products
+ * through /api/products/merchant/proposals.
+ */
+export const createProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { body } = parseRequest(req, { body: createProductSchema });
+  const product = await catalog.createProduct(authOf(req), body);
+  sendSuccess(res, product, { status: 201, message: "Product created" });
+});
+
+/**
+ * @desc    Update a product: details, sizes, Local Mart's price and stock, or visibility
+ * @route   PATCH /api/products/:productId
+ * @access  Admin
+ */
+export const updateProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { params, body } = parseRequest(req, {
+    params: productParams,
+    body: updateProductSchema,
+  });
+  const product = await catalog.updateProduct(authOf(req), params.productId, body);
+  sendSuccess(res, product, { message: "Product updated" });
+});
+
+/**
+ * @desc    Retire a product: no seller can sell it (restore with isActive: true)
+ * @route   DELETE /api/products/:productId
+ * @access  Admin
+ */
+export const deleteProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { params } = parseRequest(req, { params: productParams });
+  const retired = await catalog.retireProduct(authOf(req), params.productId);
+  sendSuccess(res, retired, { message: "Product retired" });
+});
+
+/**
+ * @desc    Merchants' proposals, newest first: the review queue
+ * @route   GET /api/products/admin/proposals?status=pending&page=1&limit=100
+ * @access  Admin
+ */
+export const listProposals = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { query } = parseRequest(req, { query: proposalsQuery });
+  const { proposals, page } = await catalog.listProposals(query);
+  sendSuccess(res, proposals, { meta: page });
+});
+
+/**
+ * @desc    Approve a merchant's proposal (it goes on sale) or reject it with a reason
+ * @route   PATCH /api/products/:productId/approval
+ * @access  Admin
+ * @body    { status: "approved" | "rejected", note?: string }  (a rejection needs a note)
+ */
+export const reviewProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { params, body } = parseRequest(req, {
+    params: productParams,
+    body: reviewProductSchema,
+  });
+  const proposal = await catalog.reviewProduct(authOf(req), params.productId, body);
+  sendSuccess(res, proposal, { message: `Product ${proposal.approvalStatus}` });
+});
 
 /**
  * @desc    Which mode the catalog is in, and how many products it holds
  * @route   GET /api/catalog/status
  * @access  Public
- *
- * `preview` means no stock is connected yet: every product is listed and
- * stock status stays hidden. `live` means stock has arrived: only available
- * products are listed and status is shown.
  */
-export const getCatalogStatus = asyncHandler(
-  async (_req, res: Response) => {
-    const mode = resolveCatalogMode(await hasAnyStock(prisma));
-    const products = await prisma.product.findMany({
-      where: { isActive: true },
-      include: PRODUCT_INCLUDE,
-    });
-    const available = products.filter((p) => toProductDto(p).isAvailable);
-
-    res.status(200).json({
-      success: true,
-      data: {
-        mode,
-        showStock: mode === "live",
-        total: products.length,
-        available: available.length,
-        unavailable: products.length - available.length,
-      },
-    });
-  },
-);
-
-interface StockRow {
-  productId?: unknown;
-  variantId?: unknown;
-  stockCount?: unknown;
-}
+export const getCatalogStatus = asyncHandler(async (_req: Request, res: Response) => {
+  sendSuccess(res, await catalog.getCatalogStatus());
+});
 
 /**
- * @desc    Set stock counts in bulk, from the warehouse (WMS) or a merchant feed
+ * @desc    Set stock counts in bulk, by hand
  * @route   POST /api/catalog/stock/sync
  * @access  Admin
  * @body    { items: [{ productId, variantId?, stockCount }] }
- *
- * Absolute counts, not deltas: the sender reports what is on the shelf, so a
- * retried or duplicated batch lands on the same numbers. Rows are validated up
- * front and applied in one transaction, so a bad row rejects the whole batch
- * instead of leaving the catalogue half-updated. The first non-zero count
- * flips the catalog from `preview` to `live`.
  */
-export const syncCatalogStock = asyncHandler(
-  async (req: AuthedRequest, res: Response) => {
-    const items: StockRow[] | undefined = req.body?.items;
+export const syncCatalogStock = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { body } = parseRequest(req, { body: stockSyncSchema });
+  const result = await catalog.syncStock(body.items, {
+    kind: "admin",
+    adminId: authOf(req).id,
+  });
+  sendSuccess(res, result, { message: `Updated ${result.updated} stock row(s)` });
+});
 
-    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_SYNC_ROWS) {
-      res.status(400).json({
-        success: false,
-        message: `items must be a list of 1 to ${MAX_SYNC_ROWS} rows`,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
-    }
-
-    for (const [i, row] of items.entries()) {
-      const count = row?.stockCount;
-      if (typeof row?.productId !== "string" || !row.productId.trim()) {
-        return void res.status(400).json({
-          success: false,
-          message: `items[${i}]: productId is required`,
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-      }
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
-        return void res.status(400).json({
-          success: false,
-          message: `items[${i}]: stockCount must be a whole number, 0 or more`,
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-      }
-    }
-
-    const productIds = [...new Set(items.map((r) => String(r.productId).trim()))];
-    const products = await prisma.product.findMany({
-      where: { productId: { in: productIds } },
-      include: PRODUCT_INCLUDE,
-    });
-    const byId = new Map(products.map((p) => [p.productId, p]));
-
-    // Resolve every row to a target before writing anything.
-    const writes: { kind: "product" | "variant"; id: string; stockCount: number }[] = [];
-    for (const [i, row] of items.entries()) {
-      const product = byId.get(String(row.productId).trim());
-      if (!product) {
-        return void res.status(404).json({
-          success: false,
-          message: `items[${i}]: product "${row.productId}" not found`,
-          code: ERROR_CODES.NOT_FOUND,
-        });
-      }
-      const stockCount = row.stockCount as number;
-
-      if (product.variants.length > 0) {
-        const variant = product.variants.find((v) => v.variantId === row.variantId);
-        if (!variant) {
-          return void res.status(400).json({
-            success: false,
-            message: `items[${i}]: "${product.productId}" is sold in sizes, pass a valid variantId`,
-            code: ERROR_CODES.VALIDATION_FAILED,
-          });
-        }
-        writes.push({ kind: "variant", id: variant.id, stockCount });
-      } else {
-        writes.push({ kind: "product", id: product.id, stockCount });
-      }
-    }
-
-    await prisma.$transaction(
-      writes.map((w) =>
-        w.kind === "variant"
-          ? prisma.productVariant.update({ where: { id: w.id }, data: { stockCount: w.stockCount } })
-          : prisma.product.update({ where: { id: w.id }, data: { stockCount: w.stockCount } }),
-      ),
-    );
-    logger.info(`Catalog stock synced: ${writes.length} row(s) by ${req.auth?.id}`);
-
-    const mode = resolveCatalogMode(await hasAnyStock(prisma));
-    res.status(200).json({
-      success: true,
-      message: `Updated ${writes.length} stock row(s)`,
-      data: { updated: writes.length, mode },
-    });
-  },
-);
+/**
+ * @desc    Set stock counts in bulk from the warehouse; admins are told what changed
+ * @route   POST /api/catalog/wms/stock
+ * @access  WMS (X-Service-Key)
+ * @body    { items: [{ productId, variantId?, stockCount }] }
+ */
+export const syncWarehouseStock = asyncHandler(async (req: Request, res: Response) => {
+  const { body } = parseRequest(req, { body: stockSyncSchema });
+  const result = await catalog.syncStock(body.items, { kind: "wms" });
+  sendSuccess(res, result, { message: `Updated ${result.updated} stock row(s)` });
+});

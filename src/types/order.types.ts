@@ -1,8 +1,14 @@
 /**
  * The order lifecycle. The merchant owns everything up to `ready`; the driver
  * owns the rest. `rejected` is a merchant's way out of a `placed` order.
+ *
+ * A checkout order starts as `awaiting_payment`, holding its stock, and
+ * becomes `placed` once paid, or `cancelled` (stock returned) if the
+ * checkout is abandoned or lapses. A shop never sees either of those.
  */
 export const ORDER_STATUS = {
+  AWAITING_PAYMENT: "awaiting_payment",
+  CANCELLED: "cancelled",
   PLACED: "placed",
   ACCEPTED: "accepted",
   PACKING: "packing",
@@ -13,6 +19,12 @@ export const ORDER_STATUS = {
 } as const;
 
 export type OrderStatus = (typeof ORDER_STATUS)[keyof typeof ORDER_STATUS];
+
+/** Orders that never reached a shop: unpaid, or cancelled before payment. */
+export const UNPAID_STATUSES: OrderStatus[] = [
+  ORDER_STATUS.AWAITING_PAYMENT,
+  ORDER_STATUS.CANCELLED,
+];
 
 /** The only moves a merchant can make. Later stages belong to the driver. */
 export const MERCHANT_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {

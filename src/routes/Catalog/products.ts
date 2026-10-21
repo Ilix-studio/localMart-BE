@@ -5,17 +5,32 @@ import {
   deleteProduct,
   getProduct,
   listProducts,
+  listProposals,
+  reviewProduct,
   updateProduct,
-} from "../../controllers/product.controller";
+} from "../../controllers/catalog.controller";
+import {
+  deleteProductImage,
+  receiveImages,
+  uploadProductImages,
+} from "../../controllers/productImage.controller";
+import {
+  adjustMyStock,
+  browseCatalogue,
+  listMyProposals,
+  listMyStock,
+  proposeProduct,
+  removeMyListing,
+  selectProduct,
+  updateMyListing,
+  updateMyProposal,
+  withdrawProposal,
+} from "../../controllers/merchantCatalog.controller";
 import {
   authorize,
   protect,
   requireApprovedProfile,
 } from "../../middleware/authmiddleware";
-import {
-  adjustShopStock,
-  listShopProducts,
-} from "../../controllers/merchantOps.controller";
 import { ROLES } from "../../types/auth.types";
 
 const router = express.Router();
@@ -25,12 +40,15 @@ router.get("/", listProducts);
 router.get("/:productId", getProduct);
 
 /**
- * Writes.
+ * The admin owns the catalogue: adds, edits and retires products, and
+ * approves what merchants propose.
  *
- * Admins pass straight through; merchants must additionally be approved, so
- * a partner still on document hold cannot list stock. That is the whole
+ * A merchant sells catalogue products through its own listings (its price
+ * and stock), and proposes products the catalogue lacks. It must be approved
+ * first, so a partner still on document hold can't sell; that is the whole
  * point of the hold, and enforcing it here rather than at login is why
- * requireApprovedProfile exists.
+ * requireApprovedProfile exists. Whose listing or proposal is checked in the
+ * services, against the token.
  */
 const adminOnly = [protect, authorize(ROLES.ADMIN)];
 const approvedMerchant = [
@@ -39,14 +57,27 @@ const approvedMerchant = [
   requireApprovedProfile,
 ];
 
+// Declared before "/:productId" so "images" is never read as a product id.
+router.post("/images", ...adminOnly, receiveImages, uploadProductImages);
+router.delete("/images", ...adminOnly, deleteProductImage);
+
 router.post("/", ...adminOnly, createProduct);
 router.patch("/:productId", ...adminOnly, updateProduct);
 router.delete("/:productId", ...adminOnly, deleteProduct);
+router.get("/admin/proposals", ...adminOnly, listProposals);
+router.patch("/:productId/approval", ...adminOnly, reviewProduct);
 
-router.get("/merchant/stock", ...approvedMerchant, listShopProducts);
-router.post("/merchant/stock", ...approvedMerchant, createProduct);
-router.post("/merchant/stock/:productId/adjust", ...approvedMerchant, adjustShopStock);
-router.patch("/merchant/stock/:productId", ...approvedMerchant, updateProduct);
-router.delete("/merchant/stock/:productId", ...approvedMerchant, deleteProduct);
+router.get("/merchant/catalog", ...approvedMerchant, browseCatalogue);
+
+router.get("/merchant/stock", ...approvedMerchant, listMyStock);
+router.post("/merchant/stock/:productId", ...approvedMerchant, selectProduct);
+router.patch("/merchant/stock/:productId", ...approvedMerchant, updateMyListing);
+router.delete("/merchant/stock/:productId", ...approvedMerchant, removeMyListing);
+router.post("/merchant/stock/:productId/adjust", ...approvedMerchant, adjustMyStock);
+
+router.get("/merchant/proposals", ...approvedMerchant, listMyProposals);
+router.post("/merchant/proposals", ...approvedMerchant, proposeProduct);
+router.patch("/merchant/proposals/:productId", ...approvedMerchant, updateMyProposal);
+router.delete("/merchant/proposals/:productId", ...approvedMerchant, withdrawProposal);
 
 export default router;
