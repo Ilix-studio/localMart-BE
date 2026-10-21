@@ -2,10 +2,12 @@ import { Response } from "express";
 import asyncHandler from "express-async-handler";
 
 import prisma from "../config/prisma";
-import { PRODUCT_INCLUDE } from "../services/product.service";
+import { ORDER_INCLUDE } from "../models/order.model";
+import { PRODUCT_INCLUDE } from "../models/product.model";
 import { ERROR_CODES } from "../utils/errorResponse";
 import { notifyNewOrder } from "../services/notification.service";
-import { ORDER_INCLUDE, toOrderDto } from "../services/order.service";
+import { toOrderDto } from "../services/order.service";
+import { APPROVAL_STATUS } from "../types/catalog.types";
 import { DRIVER_PAYOUT_RUPEES } from "../types/order.types";
 import { AuthedRequest } from "../types/auth.types";
 
@@ -99,7 +101,8 @@ export const createOrder = asyncHandler(
       }
 
       const product = await prisma.product.findFirst({
-        where: { productId, isActive: true },
+        // A merchant's proposal isn't for sale until an admin approves it.
+        where: { productId, isActive: true, approvalStatus: APPROVAL_STATUS.APPROVED },
         include: PRODUCT_INCLUDE,
       });
       if (!product) {

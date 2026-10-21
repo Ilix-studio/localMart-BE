@@ -2,12 +2,12 @@ import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
 import prisma from "../config/prisma";
+import { variantRows } from "../models/product.model";
 import {
   ProductCandidate,
   ProductVariantInput,
   validateProduct,
   validateRestaurant,
-  variantRows,
 } from "../services/product.service";
 import logger from "../utils/logger";
 import { ERROR_CODES } from "../utils/errorResponse";
@@ -21,9 +21,9 @@ import { CATEGORY_SLUGS } from "../types/catalog.types";
  * the client from its own /public. When real photographs arrive they move to
  * Cloudinary and these become absolute URLs — nothing else has to change.
  *
- * TODO(catalog): this is demo stock with no merchant attached. Real listings
- * arrive through POST /api/products/merchant/stock, which stamps ownership
- * from the caller's token.
+ * These are the admin's catalogue entries, sold by Local Mart from warehouse
+ * stock. Shops sell them through their own listings
+ * (POST /api/products/merchant/stock/:productId), at their own price.
  */
 
 const FRESH = [

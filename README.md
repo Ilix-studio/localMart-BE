@@ -34,6 +34,43 @@ npm run dev
 
 Rules the database enforces itself (Rx only in medicine, non-negative prices and stock, rating 0–5, valid status values) are `CHECK` constraints at the end of the init migration.
 
+## Code layout
+
+The tables are declared in `prisma/schema.prisma`. The catalog, cart, checkout and payment code is layered:
+
+| Layer | Folder | Does |
+| --- | --- | --- |
+| Routes | `src/routes/` | Paths, and who may call them (`protect`, `authorize`, `requireWmsKey`) |
+| Controllers | `src/controllers/` | Parse the request with a Zod schema from `src/validators/`, call a service, send the reply |
+| Services | `src/services/` | Business rules: ownership, stock, pricing, payment state |
+| Models | `src/models/` | Every database query, one file per table group. Each function takes an optional transaction (`db.ts`), so a service can make several commit together |
+
+The older controllers (orders, merchant, driver, partner, customer) still query Prisma directly.
+
+### Catalogue and sellers
+
+- `Product` is the shared catalogue. An admin creates, edits and retires products (`/api/products`). The price and stock on a product's rows are Local Mart's own, fed by the warehouse (`/api/catalog/wms/stock`).
+- A shop sells a catalogue product through its own `Listing`, at its own price and stock (`ListingVariant` per size). Merchants browse `GET /api/products/merchant/catalog`, then list, change, adjust and remove their offers under `/api/products/merchant/stock/:productId`.
+- A merchant can propose a product the catalogue lacks (`/api/products/merchant/proposals`). It stays `pending`, hidden from shoppers and other shops, until an admin approves it (`PATCH /api/products/:productId/approval`; the queue is `GET /api/products/admin/proposals`). Approved, any shop may list it.
+- `GET /api/products/:productId` returns `sellers`; the shopper picks one, and `POST /api/cart/items` takes its `sellerId` (`null` for Local Mart). Without one, the only seller with stock is used, or the reply asks the shopper to pick. Checkout holds each line's stock from its seller and makes one order per seller.
+
+### Images (Cloudinary)
+
+Product images and partner documents are hosted on Cloudinary. Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` in `.env` (Cloudinary dashboard, Product Environment Credentials); without them uploads return 503. Files go through `multer` in memory and are streamed up, never written to disk (`src/config/multerConfig.ts`, `helperUpload.ts`).
+
+- `POST /api/products/images` (admin, multipart field `images`, up to 5 JPG/PNG/WebP under 5 MB) returns `[{ url, publicId }]`. Put the `url` in a product's `image`.
+- `DELETE /api/products/images?publicId=…` (admin) removes one.
+
+## Tests
+
+`npm test` runs the integration tests in `test/` with Node's test runner: the real app (middleware, routes, error handling) on a throwaway port, against a real Postgres database. Point them at a disposable one; they migrate it and empty it between tests, and refuse to run unless its name contains `test`:
+
+```bash
+DATABASE_URL_TEST=postgresql://USER:PASS@localhost:5432/localmart_test npm test
+```
+
+Razorpay is mocked; nothing leaves the machine. `npm run typecheck` type-checks `src/` and `test/` together.
+
 ## Local vs production database
 
 `src/config/database.ts` picks the database for the server **and** the Prisma CLI.

@@ -1,5 +1,6 @@
 import { getFirebaseMessaging } from "../config/firebaseAdmin";
 import prisma from "../config/prisma";
+import type { Prisma } from "../generated/prisma/client";
 import logger from "../utils/logger";
 import type { OrderWithItems } from "./order.service";
 
@@ -12,38 +13,36 @@ export type TokenOwner = { kind: "admin" | "merchant"; id: string };
 const ownerColumn = (owner: TokenOwner) =>
   owner.kind === "admin" ? "adminId" : "merchantId";
 
-/**
- * Pushes "new order" to every active admin and to each merchant whose
- * products are in the order. Never throws: callers fire-and-forget this after
- * the order is saved, and a push problem must not touch the order.
- */
-export const notifyNewOrder = async (order: OrderWithItems): Promise<void> => {
-  try {
-    const merchantIds = [
-      ...new Set(order.items.flatMap((i) => (i.merchantId ? [i.merchantId] : []))),
-    ];
+/** What a push says. FCM data values must be strings. */
+export interface PushMessage {
+  title: string;
+  body: string;
+  data: Record<string, string>;
+}
 
+/**
+ * Sends one message to every device token matching `where`, and drops the
+ * tokens FCM reports as dead. Never throws: callers fire-and-forget this
+ * after their write has committed, and a push problem must not touch it.
+ */
+const pushToDevices = async (
+  where: Prisma.DeviceTokenWhereInput,
+  message: PushMessage,
+  label: string,
+): Promise<void> => {
+  try {
     const rows = await prisma.deviceToken.findMany({
-      where: {
-        OR: [
-          { admin: { isActive: true } },
-          { merchantId: { in: merchantIds }, merchant: { isActive: true } },
-        ],
-      },
+      where,
       select: { token: true },
     });
 
     const tokens = rows.map((r) => r.token);
     if (tokens.length === 0) return;
 
-    const itemCount = order.items.reduce((n, i) => n + i.quantity, 0);
     const result = await getFirebaseMessaging().sendEachForMulticast({
       tokens,
-      notification: {
-        title: "New order",
-        body: `₹${Number(order.total)} · ${itemCount} item${itemCount === 1 ? "" : "s"}`,
-      },
-      data: { orderId: order.id, type: "order.placed" },
+      notification: { title: message.title, body: message.body },
+      data: message.data,
     });
 
     const stale = tokens.filter(
@@ -54,12 +53,50 @@ export const notifyNewOrder = async (order: OrderWithItems): Promise<void> => {
     }
 
     logger.info(
-      `Order ${order.id} push: ${result.successCount} sent, ${result.failureCount} failed`,
+      `${label} push: ${result.successCount} sent, ${result.failureCount} failed`,
     );
   } catch (err) {
-    logger.error("Order push notification failed", { error: err });
+    logger.error(`${label} push notification failed`, { error: err });
   }
 };
+
+/**
+ * Pushes "new order" to every active admin and to each merchant whose
+ * products are in the order. Never throws (see pushToDevices).
+ */
+export const notifyNewOrder = (order: OrderWithItems): Promise<void> => {
+  const merchantIds = [
+    ...new Set(order.items.flatMap((i) => (i.merchantId ? [i.merchantId] : []))),
+  ];
+  const itemCount = order.items.reduce((n, i) => n + i.quantity, 0);
+
+  return pushToDevices(
+    {
+      OR: [
+        { admin: { isActive: true } },
+        { merchantId: { in: merchantIds }, merchant: { isActive: true } },
+      ],
+    },
+    {
+      title: "New order",
+      body: `₹${Number(order.total)} · ${itemCount} item${itemCount === 1 ? "" : "s"}`,
+      data: { orderId: order.id, type: "order.placed" },
+    },
+    `Order ${order.id}`,
+  );
+};
+
+/** Pushes to every active admin's devices. Never throws (see pushToDevices). */
+export const notifyAdmins = (message: PushMessage, label: string): Promise<void> =>
+  pushToDevices({ admin: { isActive: true } }, message, label);
+
+/** Pushes to one merchant's devices. Never throws (see pushToDevices). */
+export const notifyMerchant = (
+  merchantId: string,
+  message: PushMessage,
+  label: string,
+): Promise<void> =>
+  pushToDevices({ merchantId, merchant: { isActive: true } }, message, label);
 
 /**
  * Stores a device token on the signed-in admin/merchant (de-duped, capped).

@@ -21,3 +21,28 @@ export const CATEGORY_SLUG_VALUES = Object.values(
  * Kept in step with LOW_STOCK_THRESHOLD in the client's catalogue.
  */
 export const LOW_STOCK_THRESHOLD = 10;
+
+/**
+ * Where a product stands in review. A merchant's proposal is `pending`, and
+ * hidden from shoppers and other shops, until an admin approves it. The
+ * admin's own products are approved from the start.
+ */
+export const APPROVAL_STATUS = {
+  PENDING: "pending",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+} as const;
+
+export type ApprovalStatus = (typeof APPROVAL_STATUS)[keyof typeof APPROVAL_STATUS];
+
+/** The seller name shoppers see for Local Mart's own (warehouse) stock. */
+export const LOCAL_MART_SELLER = "Local Mart";
+
+const APPROVAL_STATUS_VALUES = Object.values(APPROVAL_STATUS);
+
+/** Narrows the stored string. The column's CHECK constraint allows only these. */
+export const toApprovalStatus = (value: string): ApprovalStatus => {
+  const status = APPROVAL_STATUS_VALUES.find((s) => s === value);
+  if (!status) throw new Error(`Unknown approval status "${value}"`);
+  return status;
+};

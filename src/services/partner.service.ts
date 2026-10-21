@@ -1,5 +1,8 @@
 import prisma from "../config/prisma";
+import { ERROR_CODES, ErrorCode } from "../utils/errorResponse";
 import { generateToken } from "../utils/jwt";
+import { matchPassword } from "../utils/password";
+import { verifyFirebaseIdToken } from "./firebase.service";
 import {
   PROFILE_STATUS,
   ProfileStatus,
@@ -38,6 +41,9 @@ export interface PartnerRow {
   createdAt: Date;
   /** Merchants only. */
   businessTypes?: string[];
+  /** Farmers only: total land, in `landUnit`. */
+  landSize?: number | null;
+  landUnit?: string;
 }
 
 /**
@@ -46,7 +52,7 @@ export interface PartnerRow {
  * them does not reconcile; describing just these calls keeps one controller.
  */
 export interface PartnerRepo {
-  findById(id: string): Promise<PartnerRow | null>;
+  findById(id: string, withPassword?: boolean): Promise<PartnerRow | null>;
   findByEmail(email: string, withPassword?: boolean): Promise<PartnerRow | null>;
   findByFirebaseUid(uid: string): Promise<PartnerRow | null>;
   /** Only accounts created by phone OTP, whose number was proved rather than typed. */
@@ -65,7 +71,11 @@ interface PartnerDelegate {
 }
 
 const repoFor = (delegate: PartnerDelegate): PartnerRepo => ({
-  findById: (id) => delegate.findUnique({ where: { id } }),
+  findById: (id, withPassword = false) =>
+    delegate.findUnique({
+      where: { id },
+      ...(withPassword ? { omit: { password: false } } : {}),
+    }),
   findByEmail: (email, withPassword = false) =>
     delegate.findUnique({
       where: { email },
@@ -103,6 +113,9 @@ export interface PartnerProfile {
   canOperate: boolean;
   /** Merchants only: what kind of business this is. */
   businessTypes?: string[];
+  /** Farmers only: their total land (absent until they enter it), in `landUnit`. */
+  landSize?: number;
+  landUnit?: string;
 }
 
 /** An active account whose profile has been approved may trade. */
@@ -126,7 +139,77 @@ export const toPartnerProfile = (partner: PartnerRow): PartnerProfile => ({
   reviewNote: partner.reviewNote ?? undefined,
   canOperate: canOperate(partner),
   ...(partner.businessTypes ? { businessTypes: partner.businessTypes } : {}),
+  ...(partner.landUnit !== undefined
+    ? {
+        landUnit: partner.landUnit,
+        ...(partner.landSize != null ? { landSize: partner.landSize } : {}),
+      }
+    : {}),
 });
+
+/** A Firebase sign-in older than this no longer proves who is at the device. */
+const FRESH_SIGN_IN_SECONDS = 5 * 60;
+
+export type ConfirmResult =
+  | { ok: true }
+  | { ok: false; status: number; message: string; code: ErrorCode };
+
+const refused = (status: number, message: string, code: ErrorCode): ConfirmResult => ({
+  ok: false,
+  status,
+  message,
+  code,
+});
+
+/**
+ * Proves the person using a partner's session is that partner, before an
+ * action that can't be undone. Either proof will do:
+ *
+ * - `password`: the account's own password (email sign-up);
+ * - `idToken`: a Firebase ID token from a phone-OTP or Google sign-in to the
+ *   same Firebase account, made in the last few minutes. The age check is
+ *   the point: the Firebase SDK can mint a token from an old sign-in without
+ *   asking anything, and that proves nothing.
+ *
+ * Wrong proof is a 403, not a 401: the session itself is still good.
+ */
+export const confirmPartner = async (
+  repo: PartnerRepo,
+  id: string,
+  { password, idToken }: { password?: unknown; idToken?: unknown },
+): Promise<ConfirmResult> => {
+  const partner = await repo.findById(id, true);
+  if (!partner) return refused(404, "Account not found", ERROR_CODES.NOT_FOUND);
+
+  if (typeof password === "string" && password !== "") {
+    return (await matchPassword(password, partner.password))
+      ? { ok: true }
+      : refused(403, "Wrong password", ERROR_CODES.INVALID_CREDENTIALS);
+  }
+
+  if (typeof idToken === "string" && idToken !== "") {
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified.ok) {
+      return verified.status === 503
+        ? verified
+        : refused(403, "That code could not be verified. Try again.", ERROR_CODES.INVALID_CREDENTIALS);
+    }
+    const { uid, auth_time } = verified.decoded;
+    if (!partner.firebaseUid || uid !== partner.firebaseUid) {
+      return refused(403, "That sign-in is for a different account", ERROR_CODES.INVALID_CREDENTIALS);
+    }
+    if (Date.now() / 1000 - auth_time > FRESH_SIGN_IN_SECONDS) {
+      return refused(403, "That sign-in is too old. Verify again.", ERROR_CODES.INVALID_CREDENTIALS);
+    }
+    return { ok: true };
+  }
+
+  return refused(
+    400,
+    "Confirm with your password, or a code sent to your phone",
+    ERROR_CODES.VALIDATION_FAILED,
+  );
+};
 
 export const signPartnerToken = (partner: PartnerRow, role: Role): string =>
   generateToken({ id: partner.id, role });
@@ -171,6 +254,19 @@ export const validateSubmissions = (
   }
   for (const doc of submissions) {
     if (!doc?.kind || !doc?.url) return "Each document needs a kind and a url";
+    // Admins open these as links, so only a web address is accepted: a
+    // `javascript:` URL would run in the admin's signed-in page.
+    if (!isWebUrl(doc.url)) return "Each document url must be an http(s) address";
   }
   return undefined;
+};
+
+const isWebUrl = (value: unknown): boolean => {
+  if (typeof value !== "string") return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
 };

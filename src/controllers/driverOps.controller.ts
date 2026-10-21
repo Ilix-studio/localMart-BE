@@ -5,7 +5,8 @@ import prisma from "../config/prisma";
 import type { Prisma } from "../generated/prisma/client";
 import logger from "../utils/logger";
 import { ERROR_CODES } from "../utils/errorResponse";
-import { ORDER_INCLUDE, OrderWithItems } from "../services/order.service";
+import { ORDER_INCLUDE } from "../models/order.model";
+import { OrderWithItems } from "../services/order.service";
 import { AuthedRequest } from "../types/auth.types";
 import { DRIVER_ACTIVE_STATUSES, ORDER_STATUS } from "../types/order.types";
 

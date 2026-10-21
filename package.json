@@ -16,6 +16,8 @@
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "dev:watch": "nodemon",
     "server": "nodemon src/server.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "cross-env NODE_ENV=test TS_NODE_TRANSPILE_ONLY=true node --require ts-node/register --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "prebuild": "prisma generate",
     "postinstall": "prisma generate",
     "db:generate": "prisma generate",
@@ -48,11 +50,13 @@
     "jsonwebtoken": "^9.0.3",
     "lodash": "^4.18.1",
     "multer": "^2.4.0",
+    "nanoid": "^3.3.20",
     "nodemailer": "^10.0.12",
     "pdf-parse": "^2.4.5",
     "pg": "^8.23.1",
     "typescript": "^5.9.3",
-    "winston": "^3.19.0"
+    "winston": "^3.19.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/axios": "^0.9.36",

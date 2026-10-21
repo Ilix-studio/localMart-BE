@@ -22,6 +22,8 @@ export const ROLE_VALUES = Object.values(ROLES) as Role[];
  * Local Mart has no branches.
  */
 export const ADMIN_DESIGNATIONS = {
+  // The company's head: every power a Super-Admin has.
+  CEO: "CEO",
   SUPER_ADMIN: "Super-Admin",
   MANAGER: "Manager",
   DEVELOPER: "Developer",

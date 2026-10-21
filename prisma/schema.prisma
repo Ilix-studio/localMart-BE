@@ -44,6 +44,8 @@ model Customer {
 
   addresses Address[]
   orders    Order[]
+  cart      Cart?
+  payments  Payment[]
 }
 
 model Address {
@@ -84,18 +86,19 @@ model Merchant {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  shopName String?
+  shopName      String?
   // One or more of: vegetable-vendor | meat-fish-shop | restaurant |
   // grocery-store | pharmacy | general-store. Chosen at signup; decides what
   // the merchant may list.
   businessTypes String[] @default(["general-store"])
   // Area the shop serves; matched against the served-areas list.
-  area     String?
+  area          String?
   // Whether the shop is taking orders right now (the Shop tab's switch).
-  isOpen   Boolean @default(true)
+  isOpen        Boolean  @default(true)
 
   orders       Order[]
   products     Product[]
+  listings     Listing[]
   restaurants  Restaurant[]
   orderItems   OrderItem[]
   deviceTokens DeviceToken[]
@@ -214,17 +217,28 @@ model Product {
   useFor               String?
   // Rx items never go straight to the cart.
   requiresPrescription Boolean  @default(false)
+  // The shop that proposed the product; null for the admin's own catalogue.
+  // Not the seller: shops sell through a Listing, Local Mart through the
+  // price and stock on this row and its variants.
   merchantId           String?
+  // pending | approved | rejected. A merchant's proposal stays hidden from
+  // shoppers and other shops until an admin approves it.
+  approvalStatus       String   @default("approved")
+  // Why an admin rejected it, for the proposing merchant.
+  reviewNote           String?
   isActive             Boolean  @default(true)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
-  merchant Merchant?        @relation(fields: [merchantId], references: [id])
-  variants ProductVariant[]
+  merchant  Merchant?        @relation(fields: [merchantId], references: [id])
+  variants  ProductVariant[]
+  listings  Listing[]
+  cartItems CartItem[]
 
   // The category pages read by aisle, then by shelf.
   @@index([category, subCategory, isActive])
   @@index([merchantId])
+  @@index([approvalStatus, createdAt])
 }
 
 model ProductVariant {
@@ -241,6 +255,42 @@ model ProductVariant {
   product Product @relation(fields: [productRef], references: [id], onDelete: Cascade)
 
   @@unique([productRef, variantId])
+}
+
+// A shop selling a catalogue product at its own price, from its own stock.
+// Many shops may list one product; the shopper picks which one to buy from.
+model Listing {
+  id         String   @id @default(uuid())
+  merchantId String
+  productRef String
+  // Fixed-pack price and stock, only when the product is not sold in sizes.
+  price      Decimal? @db.Decimal(10, 2)
+  stockCount Int?
+  // The shop's "listed" switch: off hides this offer without losing it.
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  merchant Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  product  Product          @relation(fields: [productRef], references: [id], onDelete: Cascade)
+  variants ListingVariant[]
+
+  @@unique([merchantId, productRef])
+  @@index([productRef, isActive])
+}
+
+// One size a shop sells, at its own price and stock. Keyed by the size's
+// stable id (ProductVariant.variantId), which survives a product edit.
+model ListingVariant {
+  id         String  @id @default(uuid())
+  listingId  String
+  variantId  String
+  price      Decimal @db.Decimal(10, 2)
+  stockCount Int     @default(0)
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, variantId])
 }
 
 // Food is ordered from a kitchen, so the Food aisle lists restaurants rather
@@ -290,7 +340,11 @@ model Order {
   addressState   String
   addressPincode String
   paymentMethod  String
+  // The online payment this order was checked out with. Null for orders
+  // placed before checkout took payment.
+  paymentId      String?
   total          Decimal   @db.Decimal(12, 2)
+  // awaiting_payment → placed (or cancelled, if the checkout lapsed), then
   // placed → accepted → packing → ready → out_for_delivery → delivered, or
   // rejected. The merchant owns up to ready, the driver the rest.
   status         String    @default("placed")
@@ -300,9 +354,11 @@ model Order {
   customer Customer    @relation(fields: [customerId], references: [id])
   merchant Merchant?   @relation(fields: [merchantId], references: [id])
   driver   Driver?     @relation(fields: [driverId], references: [id])
+  payment  Payment?    @relation(fields: [paymentId], references: [id])
   items    OrderItem[]
 
   @@index([customerId])
+  @@index([paymentId])
   @@index([merchantId, status])
   @@index([driverId, status])
   // The admin order list reads newest-first.
@@ -326,4 +382,81 @@ model OrderItem {
 
   @@index([orderId])
   @@index([merchantId])
+}
+
+// The shopper's cart, kept on the server so it follows them between devices
+// and checkout can price it from live rows. One per customer, made on the
+// first add.
+model Cart {
+  id         String   @id @default(uuid())
+  customerId String   @unique
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  customer Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items    CartItem[]
+}
+
+// What the shopper picked, never a price: prices are read live each time the
+// cart is shown, and again at checkout.
+model CartItem {
+  id         String   @id @default(uuid())
+  cartId     String
+  productRef String
+  // The size's stable id (ProductVariant.variantId), or "" for a fixed-pack
+  // product. Not a foreign key: a product's variant rows are re-created when
+  // it is edited, and the stable id survives that. Not null, so the unique
+  // key below holds (Postgres treats NULLs as distinct).
+  variantId  String   @default("")
+  // Who it is bought from: the merchant whose listing this is, or "" for
+  // Local Mart's own stock. Not a foreign key, and not null, for the same
+  // reasons as variantId. A shop that stops selling leaves the line in place,
+  // marked as not buyable.
+  sellerId   String   @default("")
+  quantity   Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productRef], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, productRef, variantId, sellerId])
+  @@index([productRef])
+}
+
+// One online payment for one checkout. A checkout may be several orders (one
+// per shop) and the customer pays once for all of them. Amounts are in paise,
+// the unit Razorpay works in.
+model Payment {
+  id                String    @id @default(uuid())
+  customerId        String
+  provider          String    @default("razorpay")
+  // Razorpay's order id ("order_..."), made before the customer pays.
+  providerOrderId   String    @unique
+  // Razorpay's payment id ("pay_..."), once the money has arrived.
+  providerPaymentId String?   @unique
+  amountPaise       Int
+  currency          String    @default("INR")
+  // created → paid; or created → cancelled | expired, with the held stock
+  // returned; or refund_due, when money arrives for a checkout that had
+  // already lapsed.
+  status            String    @default("created")
+  // Stock is held for the checkout until then.
+  expiresAt         DateTime
+  // Why the last attempt failed. The customer may retry until expiresAt.
+  failureReason     String?
+  // The checkout request's Idempotency-Key: a retried request gets this
+  // payment back instead of holding the stock twice.
+  idempotencyKey    String?
+  paidAt            DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  customer Customer @relation(fields: [customerId], references: [id])
+  orders   Order[]
+
+  @@unique([customerId, idempotencyKey])
+  // The expiry sweep reads open checkouts by deadline.
+  @@index([status, expiresAt])
+  @@index([customerId, createdAt(sort: Desc)])
 }
