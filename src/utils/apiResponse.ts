@@ -1,4 +1,9 @@
-import { Response } from "express";
+/**
+ * The success envelope every route sends, written inline by each controller:
+ * `res.status(200).json({ success: true, message?, count?, data, meta? })`,
+ * with `count` on lists and `meta` on paged ones. Failures never take this
+ * shape by hand: throw an ErrorResponse and errorMiddleware shapes the reply.
+ */
 
 /** Where a page sits in a list. Sent as `meta` alongside the page's rows. */
 export interface PageMeta {
@@ -14,32 +19,3 @@ export const pageMeta = (page: number, limit: number, total: number): PageMeta =
   total,
   totalPages: Math.ceil(total / limit),
 });
-
-interface SuccessOptions {
-  /** 200 unless said otherwise; 201 for a create. */
-  status?: number;
-  message?: string;
-  meta?: object;
-}
-
-/**
- * Sends the success envelope every route uses:
- * `{ success: true, message?, count?, data, meta? }`.
- *
- * `count` is added for lists, as the list endpoints have always sent it.
- * Failures never come through here: throw an ErrorResponse and
- * errorMiddleware shapes the reply.
- */
-export const sendSuccess = <T>(
-  res: Response,
-  data: T,
-  { status = 200, message, meta }: SuccessOptions = {},
-): void => {
-  res.status(status).json({
-    success: true,
-    ...(message ? { message } : {}),
-    ...(Array.isArray(data) ? { count: data.length } : {}),
-    data,
-    ...(meta ? { meta } : {}),
-  });
-};

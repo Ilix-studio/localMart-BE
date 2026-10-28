@@ -1,10 +1,13 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
-import type { Prisma } from "../generated/prisma/client";
+import type { QueryFilter } from "mongoose";
+
+import { Doc, toRow } from "../models/db";
+import Merchant from "../models/Merchant";
+import Restaurant, { type IRestaurant } from "../models/Restaurant";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse from "../utils/errorResponse";
 import {
   pickRestaurantFields,
   toRestaurantDto,
@@ -12,6 +15,23 @@ import {
 } from "../services/product.service";
 import { AuthedRequest, ROLES } from "../types/auth.types";
 import { canRunKitchen, knownMerchantTypes } from "../types/merchant.types";
+
+/** Any restaurant, retired or not, by its public id. */
+const findRestaurant = async (restaurantId: string): Promise<IRestaurant | null> => {
+  const doc = await Restaurant.findOne({ restaurantId }).lean<Doc<IRestaurant>>();
+  return doc && toRow(doc);
+};
+
+/** The restaurant as changed. One deleted meanwhile is a 404 (orFail). */
+const updateRestaurantFields = async (
+  id: string,
+  fields: Record<string, unknown>,
+): Promise<IRestaurant> =>
+  toRow(
+    await Restaurant.findOneAndUpdate({ _id: id }, { $set: fields }, { returnDocument: "after" })
+      .orFail()
+      .lean<Doc<IRestaurant>>(),
+  );
 
 /**
  * @desc    List restaurants
@@ -24,15 +44,14 @@ import { canRunKitchen, knownMerchantTypes } from "../types/merchant.types";
  */
 export const listRestaurants = asyncHandler(
   async (req: Request, res: Response) => {
-    const filter: Prisma.RestaurantWhereInput = { isActive: true };
+    const filter: QueryFilter<Doc<IRestaurant>> = { isActive: true };
     if (req.query.openOnly === "true") filter.isOpen = true;
 
     // Open kitchens first, then by rating: a shut five-star kitchen is less
     // use to someone ordering dinner than an open four-star one.
-    const restaurants = await prisma.restaurant.findMany({
-      where: filter,
-      orderBy: [{ isOpen: "desc" }, { rating: "desc" }],
-    });
+    const restaurants = (
+      await Restaurant.find(filter).sort({ isOpen: -1, rating: -1, _id: 1 }).lean<Doc<IRestaurant>[]>()
+    ).map(toRow);
 
     res.status(200).json({
       success: true,
@@ -49,20 +68,16 @@ export const listRestaurants = asyncHandler(
  */
 export const getRestaurant = asyncHandler(
   async (req: Request, res: Response) => {
-    const restaurant = await prisma.restaurant.findFirst({
-      where: { restaurantId: String(req.params.restaurantId), isActive: true },
-    });
+    const restaurant = await Restaurant.findOne({
+      restaurantId: String(req.params.restaurantId),
+      isActive: true,
+    }).lean<Doc<IRestaurant>>();
 
     if (!restaurant) {
-      res.status(404).json({
-        success: false,
-        message: "Restaurant not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Restaurant not found");
     }
 
-    res.status(200).json({ success: true, data: toRestaurantDto(restaurant) });
+    res.status(200).json({ success: true, data: toRestaurantDto(toRow(restaurant)) });
   },
 );
 
@@ -76,21 +91,11 @@ export const createRestaurant = asyncHandler(
     const { restaurantId } = req.body;
 
     if (!restaurantId) {
-      res.status(400).json({
-        success: false,
-        message: "restaurantId is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("restaurantId is required");
     }
 
-    if (await prisma.restaurant.findUnique({ where: { restaurantId: String(restaurantId).trim() } })) {
-      res.status(409).json({
-        success: false,
-        message: `A restaurant with id "${restaurantId}" already exists`,
-        code: ERROR_CODES.ALREADY_EXISTS,
-      });
-      return;
+    if (await Restaurant.exists({ restaurantId: String(restaurantId).trim() })) {
+      throw ErrorResponse.conflict(`A restaurant with id "${restaurantId}" already exists`);
     }
 
     const fields = pickRestaurantFields(req.body);
@@ -100,27 +105,16 @@ export const createRestaurant = asyncHandler(
       restaurantId: String(restaurantId).trim(),
     });
     if (problem) {
-      res.status(400).json({
-        success: false,
-        message: problem,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(problem);
     }
 
     // Only a restaurant-type merchant runs a kitchen. Admins are not bound.
     if (req.auth?.role === ROLES.MERCHANT) {
-      const owner = await prisma.merchant.findUnique({
-        where: { id: req.auth.id },
-        select: { businessTypes: true },
-      });
+      const owner = await Merchant.findOne({ _id: req.auth.id }, { businessTypes: 1 }).lean<{
+        businessTypes: string[];
+      }>();
       if (!canRunKitchen(knownMerchantTypes(owner?.businessTypes))) {
-        res.status(403).json({
-          success: false,
-          message: "Only a restaurant merchant can list a kitchen",
-          code: ERROR_CODES.FORBIDDEN,
-        });
-        return;
+        throw ErrorResponse.forbidden("Only a restaurant merchant can list a kitchen");
       }
     }
 
@@ -135,23 +129,20 @@ export const createRestaurant = asyncHandler(
     if (
       merchantId &&
       req.auth?.role !== ROLES.MERCHANT &&
-      !(await prisma.merchant.findUnique({ where: { id: merchantId } }))
+      !(await Merchant.exists({ _id: merchantId }))
     ) {
-      res.status(400).json({
-        success: false,
-        message: "merchant does not exist",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("merchant does not exist");
     }
 
-    const restaurant = await prisma.restaurant.create({
-      data: {
-        ...(fields as Prisma.RestaurantUncheckedCreateInput),
-        restaurantId: String(restaurantId).trim(),
-        merchantId,
-      },
-    });
+    const restaurant = toRow(
+      (
+        await Restaurant.create({
+          ...fields,
+          restaurantId: String(restaurantId).trim(),
+          merchantId: merchantId ?? null,
+        })
+      ).toObject<Doc<IRestaurant>>(),
+    );
     logger.info(`Restaurant created: ${restaurant.restaurantId}`);
 
     res.status(201).json({
@@ -169,29 +160,17 @@ export const createRestaurant = asyncHandler(
  */
 export const updateRestaurant = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const restaurant = await prisma.restaurant.findUnique({
-      where: { restaurantId: String(req.params.restaurantId) },
-    });
+    const restaurant = await findRestaurant(String(req.params.restaurantId));
 
     if (!restaurant) {
-      res.status(404).json({
-        success: false,
-        message: "Restaurant not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Restaurant not found");
     }
 
     if (
       req.auth?.role === ROLES.MERCHANT &&
       restaurant.merchantId !== req.auth.id
     ) {
-      res.status(403).json({
-        success: false,
-        message: "This kitchen belongs to another merchant",
-        code: ERROR_CODES.FORBIDDEN,
-      });
-      return;
+      throw ErrorResponse.forbidden("This kitchen belongs to another merchant");
     }
 
     const fields = pickRestaurantFields(req.body);
@@ -209,18 +188,10 @@ export const updateRestaurant = asyncHandler(
       ...fields,
     });
     if (problem) {
-      res.status(400).json({
-        success: false,
-        message: problem,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(problem);
     }
 
-    const updated = await prisma.restaurant.update({
-      where: { id: restaurant.id },
-      data: fields as Prisma.RestaurantUncheckedUpdateInput,
-    });
+    const updated = await updateRestaurantFields(restaurant.id, fields);
     logger.info(`Restaurant updated: ${updated.restaurantId}`);
 
     res.status(200).json({
@@ -241,35 +212,20 @@ export const updateRestaurant = asyncHandler(
  */
 export const deleteRestaurant = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const restaurant = await prisma.restaurant.findUnique({
-      where: { restaurantId: String(req.params.restaurantId) },
-    });
+    const restaurant = await findRestaurant(String(req.params.restaurantId));
 
     if (!restaurant) {
-      res.status(404).json({
-        success: false,
-        message: "Restaurant not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Restaurant not found");
     }
 
     if (
       req.auth?.role === ROLES.MERCHANT &&
       restaurant.merchantId !== req.auth.id
     ) {
-      res.status(403).json({
-        success: false,
-        message: "This kitchen belongs to another merchant",
-        code: ERROR_CODES.FORBIDDEN,
-      });
-      return;
+      throw ErrorResponse.forbidden("This kitchen belongs to another merchant");
     }
 
-    const retired = await prisma.restaurant.update({
-      where: { id: restaurant.id },
-      data: { isActive: false },
-    });
+    const retired = await updateRestaurantFields(restaurant.id, { isActive: false });
     logger.info(`Restaurant retired: ${retired.restaurantId}`);
 
     res.status(200).json({

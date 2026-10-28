@@ -60,6 +60,3 @@ serviceAccountKey.json
 *serviceAccount*.json
 *firebase-adminsdk*.json
 
-# Generated Prisma client (npm run db:generate)
-src/generated/
-.neon

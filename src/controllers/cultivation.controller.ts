@@ -2,7 +2,6 @@ import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
 import * as cultivation from "../services/cultivation.service";
-import { sendSuccess } from "../utils/apiResponse";
 import { parseRequest } from "../utils/parseRequest";
 import { cultivationQuery } from "../validators/cultivation.validator";
 
@@ -16,5 +15,10 @@ import { cultivationQuery } from "../validators/cultivation.validator";
 export const listCultivation = asyncHandler(async (req: Request, res: Response) => {
   const { query } = parseRequest(req, { query: cultivationQuery });
   const { records, page, stages } = await cultivation.listCultivation(query);
-  sendSuccess(res, records, { meta: { ...page, stages } });
+  res.status(200).json({
+    success: true,
+    count: records.length,
+    data: records,
+    meta: { ...page, stages },
+  });
 });

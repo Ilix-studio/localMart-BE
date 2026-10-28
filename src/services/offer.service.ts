@@ -1,12 +1,11 @@
-import type { Prisma } from "../generated/prisma/client";
-import type { ProductWithVariants } from "../models/product.model";
+import type { ProductWithVariants } from "./product.service";
 import { LOCAL_MART_SELLER } from "../types/catalog.types";
 
 /**
  * Who sells a product, at what price, from how much stock.
  *
  * A product has one offer per seller: Local Mart's own (the price and stock
- * on the product's rows, fed by the warehouse) and each live shop listing.
+ * on the product, fed by the warehouse) and each live shop listing.
  * The cart, checkout and the product card all read offers through here, so
  * they agree on what can be bought from whom.
  */
@@ -21,7 +20,8 @@ export interface Seller {
 
 /** A price and how many are in stock, for one size or a fixed pack. */
 export interface Terms {
-  price: Prisma.Decimal;
+  /** Rupees. */
+  price: number;
   stockCount: number;
 }
 
@@ -41,7 +41,7 @@ const LOCAL_MART: Seller = { id: null, name: LOCAL_MART_SELLER, isOpen: true };
 
 const isSized = (product: ProductWithVariants): boolean => product.variants.length > 0;
 
-/** Local Mart's own offer: the price and stock on the product's rows. */
+/** Local Mart's own offer: the price and stock on the product itself. */
 export const localMartOffer = (product: ProductWithVariants): Offer => ({
   seller: LOCAL_MART,
   sellerKey: "",

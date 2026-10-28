@@ -4,7 +4,6 @@ import asyncHandler from "express-async-handler";
 import { authOf } from "../middleware/authmiddleware";
 import * as catalog from "../services/catalog.service";
 import { AuthedRequest } from "../types/auth.types";
-import { sendSuccess } from "../utils/apiResponse";
 import { parseRequest } from "../utils/parseRequest";
 import {
   createProductSchema,
@@ -29,7 +28,10 @@ import { proposalsQuery, reviewProductSchema } from "../validators/listing.valid
 export const listProducts = asyncHandler(async (req: Request, res: Response) => {
   const { query } = parseRequest(req, { query: listProductsQuery });
   const { products, mode, page } = await catalog.listProducts(query);
-  sendSuccess(res, products, {
+  res.status(200).json({
+    success: true,
+    count: products.length,
+    data: products,
     meta: { mode, showStock: mode === "live", ...page },
   });
 });
@@ -43,7 +45,7 @@ export const listProducts = asyncHandler(async (req: Request, res: Response) => 
  */
 export const getProduct = asyncHandler(async (req: Request, res: Response) => {
   const { params } = parseRequest(req, { params: productParams });
-  sendSuccess(res, await catalog.getProduct(params.productId));
+  res.status(200).json({ success: true, data: await catalog.getProduct(params.productId) });
 });
 
 /**
@@ -57,7 +59,7 @@ export const getProduct = asyncHandler(async (req: Request, res: Response) => {
 export const createProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { body } = parseRequest(req, { body: createProductSchema });
   const product = await catalog.createProduct(authOf(req), body);
-  sendSuccess(res, product, { status: 201, message: "Product created" });
+  res.status(201).json({ success: true, message: "Product created", data: product });
 });
 
 /**
@@ -71,7 +73,7 @@ export const updateProduct = asyncHandler(async (req: AuthedRequest, res: Respon
     body: updateProductSchema,
   });
   const product = await catalog.updateProduct(authOf(req), params.productId, body);
-  sendSuccess(res, product, { message: "Product updated" });
+  res.status(200).json({ success: true, message: "Product updated", data: product });
 });
 
 /**
@@ -82,7 +84,7 @@ export const updateProduct = asyncHandler(async (req: AuthedRequest, res: Respon
 export const deleteProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: productParams });
   const retired = await catalog.retireProduct(authOf(req), params.productId);
-  sendSuccess(res, retired, { message: "Product retired" });
+  res.status(200).json({ success: true, message: "Product retired", data: retired });
 });
 
 /**
@@ -93,7 +95,7 @@ export const deleteProduct = asyncHandler(async (req: AuthedRequest, res: Respon
 export const listProposals = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { query } = parseRequest(req, { query: proposalsQuery });
   const { proposals, page } = await catalog.listProposals(query);
-  sendSuccess(res, proposals, { meta: page });
+  res.status(200).json({ success: true, count: proposals.length, data: proposals, meta: page });
 });
 
 /**
@@ -108,7 +110,11 @@ export const reviewProduct = asyncHandler(async (req: AuthedRequest, res: Respon
     body: reviewProductSchema,
   });
   const proposal = await catalog.reviewProduct(authOf(req), params.productId, body);
-  sendSuccess(res, proposal, { message: `Product ${proposal.approvalStatus}` });
+  res.status(200).json({
+    success: true,
+    message: `Product ${proposal.approvalStatus}`,
+    data: proposal,
+  });
 });
 
 /**
@@ -117,7 +123,7 @@ export const reviewProduct = asyncHandler(async (req: AuthedRequest, res: Respon
  * @access  Public
  */
 export const getCatalogStatus = asyncHandler(async (_req: Request, res: Response) => {
-  sendSuccess(res, await catalog.getCatalogStatus());
+  res.status(200).json({ success: true, data: await catalog.getCatalogStatus() });
 });
 
 /**
@@ -132,7 +138,11 @@ export const syncCatalogStock = asyncHandler(async (req: AuthedRequest, res: Res
     kind: "admin",
     adminId: authOf(req).id,
   });
-  sendSuccess(res, result, { message: `Updated ${result.updated} stock row(s)` });
+  res.status(200).json({
+    success: true,
+    message: `Updated ${result.updated} stock row(s)`,
+    data: result,
+  });
 });
 
 /**
@@ -144,5 +154,9 @@ export const syncCatalogStock = asyncHandler(async (req: AuthedRequest, res: Res
 export const syncWarehouseStock = asyncHandler(async (req: Request, res: Response) => {
   const { body } = parseRequest(req, { body: stockSyncSchema });
   const result = await catalog.syncStock(body.items, { kind: "wms" });
-  sendSuccess(res, result, { message: `Updated ${result.updated} stock row(s)` });
+  res.status(200).json({
+    success: true,
+    message: `Updated ${result.updated} stock row(s)`,
+    data: result,
+  });
 });

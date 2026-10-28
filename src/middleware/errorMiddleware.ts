@@ -5,19 +5,31 @@ import { CustomError } from "../types/error.types";
 import logger from "../utils/logger";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 
-/** What Express, body-parser and Prisma hang on their errors. */
-type IncomingError = CustomError & { type?: string; status?: number };
+/** What Express, body-parser, MongoDB and Mongoose hang on their errors. */
+type IncomingError = CustomError & {
+  type?: string;
+  status?: number;
+  /** Mongoose's ValidationError: one entry per failing field. */
+  errors?: Record<string, { message: string }>;
+  /** Mongoose's CastError: the field that got a value of the wrong type. */
+  path?: string;
+};
 
-const PRISMA_KNOWN = "PrismaClientKnownRequestError";
+/** MongoDB's code for a write that broke a unique index. */
+const DUPLICATE_KEY = 11000;
 
 /**
- * Prisma codes that mean the database could not be reached or was saturated:
- * an outage, never the client's fault.
+ * Errors that mean the database could not be reached or was saturated: an
+ * outage, never the client's fault.
  */
-const DB_UNAVAILABLE_CODES = new Set(["P1001", "P1002", "P1008", "P1017", "P2024"]);
-
-const isPrismaCode = (err: IncomingError, code: string): boolean =>
-  err.name === PRISMA_KNOWN && err.code === code;
+const DB_UNAVAILABLE_NAMES = new Set([
+  "MongooseServerSelectionError",
+  "MongoServerSelectionError",
+  "MongoNetworkError",
+  "MongoNetworkTimeoutError",
+  "MongoNotConnectedError",
+  "MongoTopologyClosedError",
+]);
 
 /**
  * Maps the errors the app expects onto ErrorResponse: its own, validation,
@@ -46,15 +58,22 @@ const toKnownError = (err: IncomingError): ErrorResponse | undefined => {
     return new ErrorResponse("Request body is too large", 413, ERROR_CODES.VALIDATION_FAILED);
   }
 
-  if (
-    err.name === "PrismaClientInitializationError" ||
-    (err.name === PRISMA_KNOWN && DB_UNAVAILABLE_CODES.has(String(err.code)))
-  ) {
+  if (DB_UNAVAILABLE_NAMES.has(err.name)) {
     return ErrorResponse.unavailable("Service temporarily unavailable, try again shortly", err);
   }
-  // A raw Prisma message names tables and columns; say it plainly instead.
-  if (isPrismaCode(err, "P2002")) return ErrorResponse.conflict("That record already exists");
-  if (isPrismaCode(err, "P2025")) return ErrorResponse.notFound();
+  // A raw MongoDB message names collections and indexes; say it plainly instead.
+  if (Number(err.code) === DUPLICATE_KEY) return ErrorResponse.conflict("That record already exists");
+  // `.orFail()`: the document a write was aimed at is gone.
+  if (err.name === "DocumentNotFoundError") return ErrorResponse.notFound();
+  // A value the schema refuses (an unknown status, a negative price) that no
+  // validator caught first.
+  if (err.name === "ValidationError" && err.errors) {
+    const issues = Object.entries(err.errors).map(([path, e]) => ({ path, message: e.message }));
+    return ErrorResponse.validation(issues[0]?.message, issues);
+  }
+  if (err.name === "CastError") {
+    return ErrorResponse.validation(`${err.path ?? "A field"} has the wrong type`);
+  }
 
   // Any other error that carries its own 4xx (body-parser's, mostly).
   const status = err.statusCode ?? err.status;

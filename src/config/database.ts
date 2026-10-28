@@ -22,10 +22,7 @@ export const getDbTarget = (): DbTarget => {
 
 const isLocalHost = (url: string): boolean => {
   try {
-    const { hostname, searchParams } = new URL(url);
-    // Cloud SQL from Cloud Run is `...@localhost/db?host=/cloudsql/<instance>`:
-    // the host is a unix socket path, not this machine's Postgres.
-    if (searchParams.get("host")?.startsWith("/cloudsql/")) return false;
+    const { hostname } = new URL(url);
     return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
   } catch {
     return false;
@@ -33,65 +30,40 @@ const isLocalHost = (url: string): boolean => {
 };
 
 /**
- * The connection string for the active target.
+ * The MongoDB connection string for the active target.
  *
- *   local       DATABASE_URL_LOCAL       (falls back to DATABASE_URL)
- *   production  DATABASE_URL_PRODUCTION  (falls back to DATABASE_URL)
+ *   local       MONGODB_URI_LOCAL       (falls back to MONGODB_URI)
+ *   production  MONGODB_URI_PRODUCTION  (falls back to MONGODB_URI)
  *
- * The plain DATABASE_URL fallback is what a host such as Cloud Run sets.
- * Production never accepts a localhost URL: a laptop whose DATABASE_URL still
- * points at local Postgres must fail loudly rather than "migrate production"
- * against the wrong database.
+ * The plain MONGODB_URI fallback is what a host such as Cloud Run sets.
+ * Production never accepts a localhost URL: a laptop whose MONGODB_URI still
+ * points at the local container must fail loudly rather than "seed
+ * production" into the wrong database.
  */
 export const getDatabaseUrl = (target: DbTarget = getDbTarget()): string => {
   const url =
     target === "production"
-      ? (process.env.DATABASE_URL_PRODUCTION ?? process.env.DATABASE_URL)
-      : (process.env.DATABASE_URL_LOCAL ?? process.env.DATABASE_URL);
+      ? (process.env.MONGODB_URI_PRODUCTION ?? process.env.MONGODB_URI)
+      : (process.env.MONGODB_URI_LOCAL ?? process.env.MONGODB_URI);
 
   if (!url) {
-    const name = target === "production" ? "DATABASE_URL_PRODUCTION" : "DATABASE_URL_LOCAL";
-    throw new Error(`No database URL for target "${target}". Set ${name} (or DATABASE_URL).`);
+    const name = target === "production" ? "MONGODB_URI_PRODUCTION" : "MONGODB_URI_LOCAL";
+    throw new Error(`No database URL for target "${target}". Set ${name} (or MONGODB_URI).`);
   }
   if (target === "production" && isLocalHost(url)) {
     throw new Error(
       'DB_TARGET is "production" but the database URL points at localhost. ' +
-        "Set DATABASE_URL_PRODUCTION to the hosted database.",
+        "Set MONGODB_URI_PRODUCTION to the hosted database (MongoDB Atlas).",
     );
   }
   return url;
-};
-
-/**
- * The URL the Prisma CLI (migrate, studio, seed) should use.
- *
- * Neon's pooler (PgBouncer) can't run migrations, so production uses the
- * direct connection when one is set: DATABASE_URL_UNPOOLED, which
- * `neon env pull` writes. The server itself keeps the pooled URL.
- *
- * Returns undefined instead of throwing when nothing is configured, so
- * `prisma generate` still works on a build machine with no database.
- */
-export const getCliDatabaseUrl = (): string | undefined => {
-  try {
-    const target = getDbTarget();
-    if (target === "production") {
-      const direct =
-        process.env.DATABASE_URL_PRODUCTION_UNPOOLED ?? process.env.DATABASE_URL_UNPOOLED;
-      if (direct) return direct;
-    }
-    return getDatabaseUrl(target);
-  } catch {
-    return undefined;
-  }
 };
 
 /** Host and database name only — safe to log, never includes credentials. */
 export const describeDatabase = (url: string = getDatabaseUrl()): string => {
   try {
     const u = new URL(url);
-    const host = u.hostname || u.searchParams.get("host") || "unix-socket";
-    return `${host}${u.pathname}`;
+    return `${u.hostname}${u.pathname}`;
   } catch {
     return "(unparseable url)";
   }

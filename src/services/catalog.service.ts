@@ -1,7 +1,4 @@
 import { transaction } from "../models/db";
-import * as listingModel from "../models/listing.model";
-import * as productModel from "../models/product.model";
-import type { ProductWithVariants } from "../models/product.model";
 import { JwtPayload } from "../types/auth.types";
 import {
   APPROVAL_STATUS,
@@ -20,12 +17,31 @@ import type {
   UpdateProductInput,
 } from "../validators/catalog.validator";
 import type { ProposalsQuery, ReviewProductInput } from "../validators/listing.validator";
-import { assertMayList, toOfferColumns } from "./listing.service";
+import { assertMayList, createListing, toOfferColumns } from "./listing.service";
 import { notifyAdmins, notifyMerchant } from "./notification.service";
 import {
   CatalogMode,
+  countActiveProducts,
+  findActiveProduct,
+  findAnyProduct,
+  findProductOwnership,
+  findProductPage,
+  findProductsByIds,
+  findProposal,
+  findProposals,
+  hasAnyStock,
+  hideProduct,
+  insertProduct,
+  isProductIdTaken,
   ProductDto,
+  type ProductWithVariants,
+  type ProposalRow,
+  removeUnapprovedProduct,
   resolveCatalogMode,
+  saveProductChanges,
+  setProductApproval,
+  setProductStock,
+  type StockSlot,
   toProductDto,
   validateProduct,
 } from "./product.service";
@@ -50,8 +66,8 @@ export interface ProductPage {
  */
 export const listProducts = async (query: ListProductsQuery): Promise<ProductPage> => {
   const { page, limit, ...filter } = query;
-  const mode = resolveCatalogMode(await productModel.hasAnyStock());
-  const { rows, total } = await productModel.findPage(
+  const mode = resolveCatalogMode(await hasAnyStock());
+  const { rows, total } = await findProductPage(
     { ...filter, inStock: mode === "live" || filter.inStock },
     { page, limit },
   );
@@ -65,7 +81,7 @@ export const listProducts = async (query: ListProductsQuery): Promise<ProductPag
 
 /** One product, with its sizes, for the product page. */
 export const getProduct = async (productId: string): Promise<ProductDto> => {
-  const product = await productModel.findActive(productId);
+  const product = await findActiveProduct(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
   return toProductDto(product);
 };
@@ -79,9 +95,9 @@ export const getProduct = async (productId: string): Promise<ProductDto> => {
  */
 export const getCatalogStatus = async () => {
   const [anyStocked, total, available] = await Promise.all([
-    productModel.hasAnyStock(),
-    productModel.countActive(),
-    productModel.countActive({ inStock: true }),
+    hasAnyStock(),
+    countActiveProducts(),
+    countActiveProducts({ inStock: true }),
   ]);
   const mode = resolveCatalogMode(anyStocked);
 
@@ -123,7 +139,7 @@ const currentState = (product: ProductWithVariants) => ({
 const assertIdFree = async (productId: string): Promise<void> => {
   // A create racing this one past the check fails on the unique key, which
   // errorMiddleware answers as 409 too.
-  if (await productModel.isProductIdTaken(productId)) {
+  if (await isProductIdTaken(productId)) {
     throw ErrorResponse.conflict(`A product with id "${productId}" already exists`);
   }
 };
@@ -141,7 +157,7 @@ export const createProduct = async (
   assertValidProduct({ ...fields, productId, variants });
   if (chosen) await assertIdFree(chosen);
 
-  const product = await productModel.create({ ...fields, productId }, variants);
+  const product = await insertProduct({ ...fields, productId }, variants);
   logger.info(`Product created: ${product.productId} by admin ${admin.id}`);
   return toProductDto(product);
 };
@@ -149,14 +165,14 @@ export const createProduct = async (
 /**
  * An admin changes a product: its catalogue details, Local Mart's price and
  * stock, its sizes, or whether it is sold at all. Shops' listings follow a
- * change of sizes (see productModel.update).
+ * change of sizes (see saveProductChanges in product.service).
  */
 export const updateProduct = async (
   admin: Actor,
   productId: string,
   input: UpdateProductInput,
 ): Promise<ProductDto> => {
-  const product = await productModel.findByProductId(productId);
+  const product = await findAnyProduct(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
 
   const { variants, ...fields } = input;
@@ -165,7 +181,7 @@ export const updateProduct = async (
   const current = currentState(product);
   assertValidProduct({ ...current, ...fields, variants: variants ?? current.variants });
 
-  const updated = await productModel.update(product.id, fields, variants);
+  const updated = await saveProductChanges(product.id, fields, variants);
   logger.info(`Product updated: ${updated.productId} by admin ${admin.id}`);
   return toProductDto(updated);
 };
@@ -180,10 +196,10 @@ export const retireProduct = async (
   admin: Actor,
   productId: string,
 ): Promise<{ id: string; isActive: boolean }> => {
-  const product = await productModel.findOwnership(productId);
+  const product = await findProductOwnership(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
 
-  const retired = await productModel.retire(product.id);
+  const retired = await hideProduct(product.id);
   logger.info(`Product retired: ${retired.productId} by admin ${admin.id}`);
   return { id: retired.productId, isActive: retired.isActive };
 };
@@ -199,7 +215,7 @@ export interface ProposalDto extends ProductDto {
   createdAt: Date;
 }
 
-const toProposalDto = (product: productModel.ProposalRow): ProposalDto => ({
+const toProposalDto = (product: ProposalRow): ProposalDto => ({
   ...toProductDto(product),
   approvalStatus: toApprovalStatus(product.approvalStatus),
   ...(product.reviewNote ? { reviewNote: product.reviewNote } : {}),
@@ -215,7 +231,7 @@ const toProposalDto = (product: productModel.ProposalRow): ProposalDto => ({
 });
 
 const loadProposal = async (productId: string): Promise<ProposalDto> => {
-  const product = await productModel.findProposal(productId);
+  const product = await findProposal(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
   return toProposalDto(product);
 };
@@ -248,7 +264,7 @@ export const proposeProduct = async (
   );
 
   await transaction(async (tx) => {
-    const product = await productModel.create(
+    const product = await insertProduct(
       {
         ...fields,
         productId,
@@ -259,7 +275,7 @@ export const proposeProduct = async (
       variants?.map((v) => ({ ...v, stockCount: 0 })),
       tx,
     );
-    await listingModel.create(merchantId, product.id, offer, sizes, tx);
+    await createListing(merchantId, product.id, offer, sizes, tx);
   });
   logger.info(`Product proposed: ${productId} by merchant ${merchantId}`);
 
@@ -277,7 +293,7 @@ export const proposeProduct = async (
 
 /** This merchant's proposal. Another merchant's is simply not found. */
 const findOwnProposal = async (merchantId: string, productId: string) => {
-  const product = await productModel.findByProductId(productId);
+  const product = await findAnyProduct(productId);
   if (!product || product.merchantId !== merchantId) {
     throw ErrorResponse.notFound("Proposal not found");
   }
@@ -309,7 +325,7 @@ export const updateProposal = async (
   const current = currentState(product);
   assertValidProduct({ ...current, ...fields, variants: variants ?? current.variants });
 
-  await productModel.update(
+  await saveProductChanges(
     product.id,
     { ...fields, approvalStatus: APPROVAL_STATUS.PENDING, reviewNote: null },
     variants?.map((v) => ({ ...v, stockCount: 0 })),
@@ -324,7 +340,7 @@ export const withdrawProposal = async (
   productId: string,
 ): Promise<{ id: string; withdrawn: true }> => {
   const product = await findOwnProposal(merchantId, productId);
-  const removed = await productModel.removeUnapproved(product.id, [
+  const removed = await removeUnapprovedProduct(product.id, [
     APPROVAL_STATUS.PENDING,
     APPROVAL_STATUS.REJECTED,
   ]);
@@ -347,7 +363,7 @@ export const listProposals = async (
   { status, page, limit }: ProposalsQuery,
   merchantId?: string,
 ): Promise<ProposalPage> => {
-  const { rows, total } = await productModel.findProposals(
+  const { rows, total } = await findProposals(
     { status, merchantId },
     { page, limit },
   );
@@ -364,7 +380,7 @@ export const reviewProduct = async (
   productId: string,
   { status, note }: ReviewProductInput,
 ): Promise<ProposalDto> => {
-  const product = await productModel.findOwnership(productId);
+  const product = await findProductOwnership(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
   if (!product.merchantId) {
     throw ErrorResponse.invalidState("This product is the admin's own, not a proposal");
@@ -374,7 +390,7 @@ export const reviewProduct = async (
     status === APPROVAL_STATUS.APPROVED
       ? [APPROVAL_STATUS.PENDING, APPROVAL_STATUS.REJECTED]
       : [APPROVAL_STATUS.PENDING];
-  const moved = await productModel.setApproval(
+  const moved = await setProductApproval(
     product.id,
     from,
     status,
@@ -406,11 +422,11 @@ export const reviewProduct = async (
 // ---- Stock sync (warehouse or admin) ----
 
 /**
- * One count to write. Addressed by stable keys (the product's row id, and
- * the size's `variantId`), not the size's row id: editing a product re-creates
- * its size rows, and a sync must still land on the right shelf.
+ * One count to write. Addressed by stable keys (the product's `_id`, and the
+ * size's `variantId`), which survive an edit of the product's sizes, so a sync
+ * still lands on the right shelf.
  */
-interface StockWrite extends productModel.StockSlot {
+interface StockWrite extends StockSlot {
   row: number;
   name: string;
   stockCount: number;
@@ -423,7 +439,7 @@ interface StockWrite extends productModel.StockSlot {
 const resolveStockWrites = async (
   items: StockSyncInput["items"],
 ): Promise<StockWrite[]> => {
-  const products = await productModel.findManyByProductIds([
+  const products = await findProductsByIds([
     ...new Set(items.map((r) => r.productId)),
   ]);
   const byId = new Map(products.map((p) => [p.productId, p]));
@@ -461,28 +477,23 @@ const resolveStockWrites = async (
   });
 };
 
-/** A fixed lock order, so two syncs touching the same rows can't deadlock. */
-const lockOrder = (a: StockWrite, b: StockWrite): number =>
-  `${a.productRef}:${a.variantId ?? ""}`.localeCompare(`${b.productRef}:${b.variantId ?? ""}`);
-
 /**
- * Writes the counts in one transaction. Each write must hit exactly one row:
+ * Writes the counts in one transaction. Each write must hit exactly one shelf:
  * if a product gained or lost its sizes since it was read, the batch is
  * refused (409) rather than written to the wrong place or silently skipped.
  */
 const writeStock = (writes: StockWrite[]): Promise<void> =>
   transaction(
     async (tx) => {
-      // Bounded by MAX_SYNC_ROWS; sequential so the lock order holds.
-      for (const w of [...writes].sort(lockOrder)) {
-        if (!(await productModel.setStock(w, w.stockCount, tx))) {
+      // Bounded by MAX_SYNC_ROWS; sequential, as a transaction runs one query at a time.
+      for (const w of writes) {
+        if (!(await setProductStock(w, w.stockCount, tx))) {
           throw ErrorResponse.invalidState(
             `items[${w.row}]: "${w.name}" changed while syncing. Send the batch again.`,
           );
         }
       }
     },
-    { timeout: 30_000 },
   );
 
 /** "Warehouse updated 12 items · 2 sold out: Tomato, Rohu · 3 running low". */
@@ -536,6 +547,6 @@ export const syncStock = async (
 
   return {
     updated: writes.length,
-    mode: resolveCatalogMode(await productModel.hasAnyStock()),
+    mode: resolveCatalogMode(await hasAnyStock()),
   };
 };

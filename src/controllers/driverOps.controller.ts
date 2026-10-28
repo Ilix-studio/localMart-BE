@@ -1,12 +1,18 @@
 import { Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
-import type { Prisma } from "../generated/prisma/client";
+import type { QueryFilter } from "mongoose";
+
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
-import { ORDER_INCLUDE } from "../models/order.model";
-import { OrderWithItems } from "../services/order.service";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
+import { Doc, transaction } from "../models/db";
+import Driver from "../models/Driver";
+import Order, { type IOrder } from "../models/Order";
+import {
+  findOrdersWithDetails,
+  findOrderWithDetails,
+  OrderWithItems,
+} from "../services/order.service";
 import { AuthedRequest } from "../types/auth.types";
 import { DRIVER_ACTIVE_STATUSES, ORDER_STATUS } from "../types/order.types";
 
@@ -56,10 +62,6 @@ const toDeliveryDto = (order: OrderWithItems): DeliveryDto => ({
   deliveredAt: order.deliveredAt ?? undefined,
 });
 
-const fail = (res: Response, status: number, message: string, code: string) => {
-  res.status(status).json({ success: false, message, code });
-};
-
 /**
  * @desc    Deliveries this driver can take, is carrying, or has finished
  * @route   GET /api/drivers/me/deliveries
@@ -70,21 +72,16 @@ export const listDeliveries = asyncHandler(
     const driverId = String(req.auth?.id);
 
     const [driver, orders] = await Promise.all([
-      prisma.driver.findUniqueOrThrow({
-        where: { id: driverId },
-        select: { isAvailable: true },
-      }),
-      prisma.order.findMany({
-        where: {
-          OR: [
+      Driver.findOne({ _id: driverId }, { isAvailable: 1 }).orFail().lean<{ isAvailable: boolean }>(),
+      findOrdersWithDetails(
+        {
+          $or: [
             { status: ORDER_STATUS.READY, driverId: null },
-            { driverId, status: { in: [...DRIVER_ACTIVE_STATUSES, ORDER_STATUS.DELIVERED] } },
+            { driverId, status: { $in: [...DRIVER_ACTIVE_STATUSES, ORDER_STATUS.DELIVERED] } },
           ],
         },
-        orderBy: { createdAt: "desc" },
-        take: 100,
-        include: ORDER_INCLUDE,
-      }),
+        { limit: 100 },
+      ),
     ]);
 
     res.status(200).json({
@@ -102,26 +99,32 @@ export const listDeliveries = asyncHandler(
 export const setOnline = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
     if (typeof req.body?.online !== "boolean") {
-      fail(res, 400, "online must be true or false", ERROR_CODES.VALIDATION_FAILED);
-      return;
+      throw ErrorResponse.validation("online must be true or false");
     }
     const driverId = String(req.auth?.id);
 
     // A driver can't go off the grid with someone's order in the car.
     if (!req.body.online) {
-      const active = await prisma.order.count({
-        where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
+      const active = await Order.countDocuments({
+        driverId,
+        status: { $in: DRIVER_ACTIVE_STATUSES },
       });
       if (active > 0) {
-        fail(res, 409, "Finish your current delivery first", ERROR_CODES.VALIDATION_FAILED);
-        return;
+        throw new ErrorResponse(
+          "Finish your current delivery first",
+          409,
+          ERROR_CODES.VALIDATION_FAILED,
+        );
       }
     }
 
-    const driver = await prisma.driver.update({
-      where: { id: driverId },
-      data: { isAvailable: req.body.online },
-    });
+    const driver = await Driver.findOneAndUpdate(
+      { _id: driverId },
+      { $set: { isAvailable: req.body.online } },
+      { returnDocument: "after", projection: { isAvailable: 1 } },
+    )
+      .orFail()
+      .lean<{ isAvailable: boolean }>();
     res.status(200).json({ success: true, data: { online: driver.isAvailable } });
   },
 );
@@ -139,60 +142,76 @@ export const advanceDelivery = asyncHandler(
     const driverId = String(req.auth?.id);
     const id = String(req.params.id);
 
-    const result = await prisma.$transaction(
+    const result = await transaction(
       async (tx): Promise<{ error: [number, string] } | { order: OrderWithItems }> => {
         // Serialise this driver's own taps, so two quick "accept"s can't both
-        // pass the one-delivery-at-a-time check below.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${driverId}))`;
+        // pass the one-delivery-at-a-time check below: both transactions
+        // write the driver first, MongoDB lets only one of them through, and
+        // the other is re-run and then sees the delivery it took.
+        await Driver.updateOne(
+          { _id: driverId },
+          { $currentDate: { updatedAt: true } },
+          { session: tx, timestamps: false },
+        );
 
-        const order = await tx.order.findUnique({ where: { id } });
+        const order = await Order.findOne(
+          { _id: id },
+          { status: 1, driverId: 1 },
+          { session: tx },
+        ).lean<Pick<Doc<IOrder>, "_id" | "status" | "driverId">>();
         if (!order) return { error: [404, "Delivery not found"] };
 
         const mine = order.driverId === driverId;
-        let where: Prisma.OrderWhereInput;
-        let data: Prisma.OrderUpdateManyMutationInput & { driverId?: string };
+        let where: QueryFilter<Doc<IOrder>>;
+        let data: Partial<Pick<IOrder, "driverId" | "status" | "deliveredAt">>;
 
         if (order.status === ORDER_STATUS.READY && order.driverId === null) {
           // available -> accepted
-          const driver = await tx.driver.findUniqueOrThrow({
-            where: { id: driverId },
-            select: { isAvailable: true },
-          });
+          const driver = await Driver.findOne(
+            { _id: driverId },
+            { isAvailable: 1 },
+            { session: tx },
+          )
+            .orFail()
+            .lean<{ isAvailable: boolean }>();
           if (!driver.isAvailable) return { error: [409, "Go online to accept deliveries"] };
 
-          const active = await tx.order.count({
-            where: { driverId, status: { in: DRIVER_ACTIVE_STATUSES } },
-          });
+          const active = await Order.countDocuments(
+            { driverId, status: { $in: DRIVER_ACTIVE_STATUSES } },
+            { session: tx },
+          );
           if (active > 0) return { error: [409, "Finish your current delivery first"] };
 
           // Claimed only if nobody else got there first.
-          where = { id, status: ORDER_STATUS.READY, driverId: null };
+          where = { _id: id, status: ORDER_STATUS.READY, driverId: null };
           data = { driverId };
         } else if (mine && order.status === ORDER_STATUS.READY) {
           // accepted -> picked_up
-          where = { id, driverId, status: ORDER_STATUS.READY };
+          where = { _id: id, driverId, status: ORDER_STATUS.READY };
           data = { status: ORDER_STATUS.OUT_FOR_DELIVERY };
         } else if (mine && order.status === ORDER_STATUS.OUT_FOR_DELIVERY) {
           // picked_up -> delivered
-          where = { id, driverId, status: ORDER_STATUS.OUT_FOR_DELIVERY };
+          where = { _id: id, driverId, status: ORDER_STATUS.OUT_FOR_DELIVERY };
           data = { status: ORDER_STATUS.DELIVERED, deliveredAt: new Date() };
         } else {
           return { error: [409, "This delivery can't be moved any further"] };
         }
 
-        const moved = await tx.order.updateMany({ where, data });
-        if (moved.count === 0) return { error: [409, "Another driver just took this delivery"] };
+        const moved = await Order.updateOne(where, { $set: data }, { session: tx });
+        if (moved.matchedCount === 0) return { error: [409, "Another driver just took this delivery"] };
 
-        return {
-          order: await tx.order.findUniqueOrThrow({ where: { id }, include: ORDER_INCLUDE }),
-        };
+        const updated = await findOrderWithDetails({ _id: id }, tx);
+        if (!updated) return { error: [404, "Delivery not found"] };
+        return { order: updated };
       },
     );
 
     if ("error" in result) {
-      fail(res, result.error[0], result.error[1],
-        result.error[0] === 404 ? ERROR_CODES.NOT_FOUND : ERROR_CODES.VALIDATION_FAILED);
-      return;
+      throw new ErrorResponse(
+        result.error[1],
+        result.error[0],
+        result.error[0] === 404 ? ERROR_CODES.NOT_FOUND : ERROR_CODES.VALIDATION_FAILED,
+      );
     }
 
     logger.info(`Delivery ${result.order.number} -> ${stageOf(result.order)} (driver ${driverId})`);

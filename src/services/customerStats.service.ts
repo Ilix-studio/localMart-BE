@@ -1,4 +1,4 @@
-import * as customers from "../models/customer.model";
+import Customer from "../models/Customer";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -21,10 +21,11 @@ export const getCustomerStats = async (now = new Date()): Promise<CustomerStats>
   const dayAgo = new Date(now.getTime() - DAY_MS);
 
   const [total, newThisWeek, newLastWeek, activeToday] = await Promise.all([
-    customers.countAll(),
-    customers.countCreatedBetween(weekAgo),
-    customers.countCreatedBetween(twoWeeksAgo, weekAgo),
-    customers.countSignedInSince(dayAgo),
+    Customer.countDocuments(),
+    Customer.countDocuments({ createdAt: { $gte: weekAgo } }),
+    Customer.countDocuments({ createdAt: { $gte: twoWeeksAgo, $lt: weekAgo } }),
+    // Only each customer's latest sign-in is stored.
+    Customer.countDocuments({ lastLoginAt: { $gte: dayAgo } }),
   ]);
 
   const weeklyGrowthPercent =
@@ -50,7 +51,18 @@ export interface PeakHours {
 
 export const getPeakHours = async (now = new Date()): Promise<PeakHours> => {
   const since = new Date(now.getTime() - PEAK_WINDOW_DAYS * DAY_MS);
-  const rows = await customers.countSignInsByHour(since, SHOP_TIME_ZONE);
+  // Only each customer's latest sign-in is stored, so this is the best the
+  // database can say about when people open the app.
+  const rows = await Customer.aggregate<{ hour: number; count: number }>([
+    { $match: { lastLoginAt: { $gte: since } } },
+    {
+      $group: {
+        _id: { $hour: { date: "$lastLoginAt", timezone: SHOP_TIME_ZONE } },
+        count: { $sum: 1 },
+      },
+    },
+    { $project: { _id: 0, hour: "$_id", count: 1 } },
+  ]);
   const byHour = new Map(rows.map((r) => [r.hour, r.count]));
   const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: byHour.get(hour) ?? 0 }));
   const top = hours.reduce((a, b) => (b.count > a.count ? b : a));

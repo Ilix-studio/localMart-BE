@@ -1,8 +1,10 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
+import { cloudinaryConfigured } from "../config/cloudinaryConfig";
+import { uploadBuffer } from "../config/helperUpload";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { verifyFirebaseIdToken } from "../services/firebase.service";
 import {
   PartnerRepo,
@@ -57,60 +59,30 @@ export const createPartnerController = (
     const { name, email, password, phoneNumber } = req.body;
 
     if (!name || !email || !password) {
-      res.status(400).json({
-        success: false,
-        message: "Name, email and password are required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Name, email and password are required");
     }
 
     if (String(password).length < 6) {
-      res.status(400).json({
-        success: false,
-        message: "Password must be at least 6 characters",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Password must be at least 6 characters");
     }
 
     const normalisedEmail = String(email).toLowerCase().trim();
 
     if (!EMAIL_PATTERN.test(normalisedEmail)) {
-      res.status(400).json({
-        success: false,
-        message: "Please add a valid email",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Please add a valid email");
     }
 
     if (phoneNumber && !PHONE_PATTERN.test(String(phoneNumber).trim())) {
-      res.status(400).json({
-        success: false,
-        message: "Please provide a valid 10-digit phone number",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Please provide a valid 10-digit phone number");
     }
 
     if (await repo.findByEmail(normalisedEmail)) {
-      res.status(409).json({
-        success: false,
-        message: `A ${label.toLowerCase()} with this email already exists`,
-        code: ERROR_CODES.ALREADY_EXISTS,
-      });
-      return;
+      throw ErrorResponse.conflict(`A ${label.toLowerCase()} with this email already exists`);
     }
 
     const extra = extras?.fromBody(req.body);
     if (extra && "error" in extra) {
-      res.status(400).json({
-        success: false,
-        message: extra.error,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(extra.error);
     }
 
     // profileStatus is never taken from the body — a registration that could
@@ -157,12 +129,7 @@ export const createPartnerController = (
     const { email, password } = req.body;
 
     if (!email || !password) {
-      res.status(400).json({
-        success: false,
-        message: "Email and password are required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Email and password are required");
     }
 
     const partner = await repo.findByEmail(
@@ -173,21 +140,11 @@ export const createPartnerController = (
     // One response for both failures, so this cannot enumerate accounts.
     if (!partner || !(await matchPassword(String(password), partner.password))) {
       logger.info(`Failed ${label} login: ${email}`);
-      res.status(401).json({
-        success: false,
-        message: "Invalid credentials",
-        code: ERROR_CODES.INVALID_CREDENTIALS,
-      });
-      return;
+      throw ErrorResponse.invalidCredentials("Invalid credentials");
     }
 
     if (!partner.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
     const signedIn = await repo.update(partner.id, {
@@ -222,33 +179,18 @@ export const createPartnerController = (
     const { idToken, phoneNumber } = req.body;
 
     if (!idToken) {
-      res.status(400).json({
-        success: false,
-        message: "idToken is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("idToken is required");
     }
 
     if (phoneNumber && !PHONE_PATTERN.test(String(phoneNumber).trim())) {
-      res.status(400).json({
-        success: false,
-        message: "Please provide a valid 10-digit phone number",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Please provide a valid 10-digit phone number");
     }
 
     const verified = await verifyFirebaseIdToken(idToken);
 
     if (!verified.ok) {
       logger.info(`Failed ${label} Google login: token rejected`);
-      res.status(verified.status).json({
-        success: false,
-        message: verified.message,
-        code: verified.code,
-      });
-      return;
+      throw new ErrorResponse(verified.message, verified.status, verified.code);
     }
 
     const { uid, email: googleEmail, email_verified, name } = verified.decoded;
@@ -256,12 +198,7 @@ export const createPartnerController = (
     // An unverified email must not link to an existing account — otherwise
     // anyone could claim a partner by signing up with their address.
     if (!googleEmail || email_verified === false) {
-      res.status(400).json({
-        success: false,
-        message: "A verified Google email is required to sign in",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("A verified Google email is required to sign in");
     }
 
     const email = googleEmail.toLowerCase();
@@ -270,23 +207,13 @@ export const createPartnerController = (
       (await repo.findByFirebaseUid(uid)) ?? (await repo.findByEmail(email));
 
     if (existing && !existing.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
     // A new account has to say what it is; a returning one already has.
     const extra = existing ? undefined : extras?.fromBody(req.body);
     if (extra && "error" in extra) {
-      res.status(400).json({
-        success: false,
-        message: extra.error,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(extra.error);
     }
 
     const isNew = !existing;
@@ -336,35 +263,20 @@ export const createPartnerController = (
     const { idToken, name } = req.body;
 
     if (!idToken) {
-      res.status(400).json({
-        success: false,
-        message: "idToken is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("idToken is required");
     }
 
     const verified = await verifyFirebaseIdToken(idToken);
 
     if (!verified.ok) {
       logger.info(`Failed ${label} phone login: token rejected`);
-      res.status(verified.status).json({
-        success: false,
-        message: verified.message,
-        code: verified.code,
-      });
-      return;
+      throw new ErrorResponse(verified.message, verified.status, verified.code);
     }
 
     // Only the decoded token is trusted; a phone number in the body is not.
     const { uid, phone_number } = verified.decoded;
     if (!phone_number) {
-      res.status(400).json({
-        success: false,
-        message: "A verified phone number is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("A verified phone number is required");
     }
     // Firebase gives "+919876543210"; we store the 10 digits partners type.
     const phone = phone_number.replace(/\D/g, "").slice(-10);
@@ -377,22 +289,12 @@ export const createPartnerController = (
       (await repo.findByVerifiedPhone(phone));
 
     if (existing && !existing.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
     const extra = existing ? undefined : extras?.fromBody(req.body);
     if (extra && "error" in extra) {
-      res.status(400).json({
-        success: false,
-        message: extra.error,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(extra.error);
     }
 
     const isNew = !existing;
@@ -440,12 +342,7 @@ export const createPartnerController = (
     const partner = await repo.findById(String(req.auth?.id));
 
     if (!partner) {
-      res.status(404).json({
-        success: false,
-        message: `${label} not found`,
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound(`${label} not found`);
     }
 
     res.status(200).json({ success: true, data: toPartnerProfile(partner) });
@@ -464,32 +361,17 @@ export const createPartnerController = (
 
     const problem = validateSubmissions(documents);
     if (problem) {
-      res.status(400).json({
-        success: false,
-        message: problem,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(problem);
     }
 
     const partner = await repo.findById(String(req.auth?.id));
 
     if (!partner) {
-      res.status(404).json({
-        success: false,
-        message: `${label} not found`,
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound(`${label} not found`);
     }
 
     if (!canSubmitDocuments(partner.profileStatus as ProfileStatus)) {
-      res.status(403).json({
-        success: false,
-        message: "This account is suspended. Contact support.",
-        code: ERROR_CODES.PROFILE_ON_HOLD,
-      });
-      return;
+      throw ErrorResponse.onHold("This account is suspended. Contact support.");
     }
 
     const next = nextStatusAfterSubmission(
@@ -521,6 +403,31 @@ export const createPartnerController = (
   }),
 
   /**
+   * @desc    Host one document file and return its URL. The client then sends
+   *          the URLs to /me/documents, so a failed upload doesn't lose the others.
+   * @route   POST /me/documents/upload (multipart, field "file")
+   * @access  The partner, held or not
+   */
+  uploadDocument: asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const file = (req as AuthedRequest & { file?: Express.Multer.File }).file;
+    if (!file) {
+      throw ErrorResponse.validation("Attach a JPG, PNG, WebP or PDF file under 5 MB");
+    }
+    if (!cloudinaryConfigured()) {
+      throw new ErrorResponse(
+        "Document upload is not available right now",
+        503,
+        ERROR_CODES.INTERNAL,
+      );
+    }
+    const url = await uploadBuffer(
+      file.buffer,
+      `local-mart/${role.toLowerCase()}-documents/${req.auth?.id}`,
+    );
+    res.status(201).json({ success: true, data: { url } });
+  }),
+
+  /**
    * @desc    The review queue
    * @route   GET /?status=under-review
    * @access  Admin
@@ -545,34 +452,19 @@ export const createPartnerController = (
     const { status, note } = req.body;
 
     if (!REVIEWABLE_STATUSES.includes(status)) {
-      res.status(400).json({
-        success: false,
-        message: `Status must be one of: ${REVIEWABLE_STATUSES.join(", ")}`,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(`Status must be one of: ${REVIEWABLE_STATUSES.join(", ")}`);
     }
 
     // Anything other than an approval has to say why, or the partner is left
     // held with no idea what to fix.
     if (status !== PROFILE_STATUS.APPROVED && !note) {
-      res.status(400).json({
-        success: false,
-        message: "A note is required when not approving",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("A note is required when not approving");
     }
 
     const partner = await repo.findById(String(req.params.id));
 
     if (!partner) {
-      res.status(404).json({
-        success: false,
-        message: `${label} not found`,
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound(`${label} not found`);
     }
 
     const reviewed = await repo.update(partner.id, {

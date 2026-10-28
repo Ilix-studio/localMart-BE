@@ -1,9 +1,10 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
+import { Doc, toRow } from "../models/db";
+import Admin, { type IAdmin } from "../models/Admin";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { signAdminToken, toAdminProfile } from "../services/admin.service";
 import { matchPassword } from "../utils/password";
 import { AuthedRequest, ROLES } from "../types/auth.types";
@@ -18,48 +19,32 @@ export const loginAdmin = asyncHandler(
     const { email, password } = req.body;
 
     if (!email || !password) {
-      res.status(400).json({
-        success: false,
-        message: "Email and password are required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("Email and password are required");
     }
 
-    const admin = await prisma.admin.findUnique({
-      where: { email: String(email).toLowerCase().trim() },
-      omit: { password: false },
-    });
+    const admin = await Admin.findOne({ email: String(email).toLowerCase().trim() })
+      .select("+password")
+      .lean<Doc<IAdmin>>();
 
     // One response for both an unknown email and a wrong password, so this
     // cannot be used to discover which admin accounts exist.
     if (!admin || !(await matchPassword(String(password), admin.password))) {
       logger.info(`Failed Admin login: ${email}`);
-      res.status(401).json({
-        success: false,
-        message: "Invalid credentials",
-        code: ERROR_CODES.INVALID_CREDENTIALS,
-      });
-      return;
+      throw ErrorResponse.invalidCredentials("Invalid credentials");
     }
 
     if (!admin.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
-    const token = signAdminToken(admin);
+    const token = signAdminToken(toRow(admin));
     logger.info(`Admin logged in: ${admin.email} (${admin.designation})`);
 
     res.status(200).json({
       success: true,
       message: "Login successful",
       data: {
-        id: admin.id,
+        id: admin._id,
         name: admin.name,
         email: admin.email,
         role: ROLES.ADMIN,
@@ -77,18 +62,13 @@ export const loginAdmin = asyncHandler(
  */
 export const getAdminProfile = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const admin = await prisma.admin.findUnique({ where: { id: String(req.auth?.id) } });
+    const admin = await Admin.findOne({ _id: String(req.auth?.id) }).lean<Doc<IAdmin>>();
 
     if (!admin) {
-      res.status(404).json({
-        success: false,
-        message: "Admin not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Admin not found");
     }
 
-    res.status(200).json({ success: true, data: toAdminProfile(admin) });
+    res.status(200).json({ success: true, data: toAdminProfile(toRow(admin)) });
   },
 );
 
@@ -99,7 +79,9 @@ export const getAdminProfile = asyncHandler(
  */
 export const listAdmins = asyncHandler(
   async (_req: Request, res: Response) => {
-    const admins = await prisma.admin.findMany({ orderBy: { createdAt: "asc" } });
+    const admins = (
+      await Admin.find().sort({ createdAt: 1, _id: 1 }).lean<Doc<IAdmin>[]>()
+    ).map(toRow);
 
     res.status(200).json({
       success: true,

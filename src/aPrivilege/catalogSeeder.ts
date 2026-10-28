@@ -1,8 +1,8 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
-import { variantRows } from "../models/product.model";
+import Product from "../models/Product";
+import Restaurant from "../models/Restaurant";
 import {
   ProductCandidate,
   ProductVariantInput,
@@ -10,7 +10,7 @@ import {
   validateRestaurant,
 } from "../services/product.service";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse from "../utils/errorResponse";
 import { CATEGORY_SLUGS } from "../types/catalog.types";
 
 /**
@@ -345,12 +345,12 @@ export interface CatalogSeedResult {
 }
 
 /**
- * Inserts any missing catalogue rows.
+ * Inserts any missing catalogue products and restaurants.
  *
- * Idempotent and non-destructive: a row that already exists is left alone,
+ * Idempotent and non-destructive: one that already exists is left alone,
  * so re-seeding never overwrites a stock count someone has since corrected.
  * Every row is run through the same validators the controllers use, so a typo
- * in the demo data fails loudly instead of landing as a half-valid row.
+ * in the demo data fails loudly instead of landing half-valid.
  */
 export const seedCatalog = async (): Promise<CatalogSeedResult> => {
   const productRows = [
@@ -363,7 +363,7 @@ export const seedCatalog = async (): Promise<CatalogSeedResult> => {
   let productsExisting = 0;
 
   for (const row of productRows) {
-    if (await prisma.product.findUnique({ where: { productId: row.productId } })) {
+    if (await Product.exists({ productId: row.productId })) {
       productsExisting++;
       continue;
     }
@@ -377,12 +377,7 @@ export const seedCatalog = async (): Promise<CatalogSeedResult> => {
     // a fresh catalogue starts with every product at zero.
     const variants = stockedVariants?.map((v) => ({ ...v, stockCount: 0 }));
     const scalars = variants ? stocked : { ...stocked, stockCount: 0 };
-    await prisma.product.create({
-      data: {
-        ...scalars,
-        ...(variants ? { variants: { create: variantRows(variants) } } : {}),
-      },
-    });
+    await Product.create({ ...scalars, variants: variants ?? [] });
     productsCreated++;
   }
 
@@ -390,14 +385,14 @@ export const seedCatalog = async (): Promise<CatalogSeedResult> => {
   let restaurantsExisting = 0;
 
   for (const row of RESTAURANTS) {
-    if (await prisma.restaurant.findUnique({ where: { restaurantId: row.restaurantId } })) {
+    if (await Restaurant.exists({ restaurantId: row.restaurantId })) {
       restaurantsExisting++;
       continue;
     }
     const problem = validateRestaurant(row);
     if (problem) throw new Error(`Seed row ${row.restaurantId}: ${problem}`);
 
-    await prisma.restaurant.create({ data: row });
+    await Restaurant.create(row);
     restaurantsCreated++;
   }
 
@@ -422,12 +417,7 @@ export const seedCatalogData = asyncHandler(
     // Writes to the live catalogue, so it stays shut unless a deployment
     // opts in. 404 rather than 403 — a 403 confirms the route is there.
     if (process.env.ALLOW_CATALOG_SEED !== "true") {
-      res.status(404).json({
-        success: false,
-        message: "Not Found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Not Found");
     }
 
     const result = await seedCatalog();

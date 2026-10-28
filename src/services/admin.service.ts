@@ -1,7 +1,7 @@
-import type { Admin } from "../generated/prisma/client";
+import type { IAdmin } from "../models/Admin";
 
-/** An admin as read by default — the password hash is omitted. */
-type AdminRow = Omit<Admin, "password">;
+/** An admin as read by default — the password hash is left out. */
+type AdminRow = Omit<IAdmin, "password">;
 import { generateToken } from "../utils/jwt";
 import { AdminDesignation, ROLES } from "../types/auth.types";
 

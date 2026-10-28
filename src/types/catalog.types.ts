@@ -40,7 +40,7 @@ export const LOCAL_MART_SELLER = "Local Mart";
 
 const APPROVAL_STATUS_VALUES = Object.values(APPROVAL_STATUS);
 
-/** Narrows the stored string. The column's CHECK constraint allows only these. */
+/** Narrows the stored string. The schema's enum allows only these. */
 export const toApprovalStatus = (value: string): ApprovalStatus => {
   const status = APPROVAL_STATUS_VALUES.find((s) => s === value);
   if (!status) throw new Error(`Unknown approval status "${value}"`);
