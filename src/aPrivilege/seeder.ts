@@ -1,10 +1,10 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
+import Admin from "../models/Admin";
 import { hashPassword } from "../utils/password";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse from "../utils/errorResponse";
 import { ADMIN_DESIGNATIONS, AdminDesignation } from "../types/auth.types";
 
 interface SeedSpec {
@@ -59,7 +59,8 @@ export interface SeedOutcome {
  * password has since been changed.
  *
  * Passwords are hashed here before the insert: nothing else in the stack
- * hashes on write, so a raw insert would store plaintext.
+ * hashes on write (the schema has no save hook), so a raw insert would store
+ * plaintext.
  */
 export const seedAdmins = async (): Promise<SeedOutcome[]> => {
   const outcomes: SeedOutcome[] = [];
@@ -79,7 +80,9 @@ export const seedAdmins = async (): Promise<SeedOutcome[]> => {
       continue;
     }
 
-    const existing = await prisma.admin.findUnique({ where: { email } });
+    const existing = await Admin.findOne({ email }, { designation: 1 }).lean<{
+      designation: string;
+    }>();
     if (existing) {
       outcomes.push({
         email,
@@ -89,13 +92,11 @@ export const seedAdmins = async (): Promise<SeedOutcome[]> => {
       continue;
     }
 
-    await prisma.admin.create({
-      data: {
-        name: spec.name,
-        email,
-        password: await hashPassword(spec.password),
-        designation: spec.designation,
-      },
+    await Admin.create({
+      name: spec.name,
+      email,
+      password: await hashPassword(spec.password),
+      designation: spec.designation,
     });
 
     outcomes.push({ email, designation: spec.designation, status: "created" });
@@ -117,12 +118,7 @@ export const seedAdminAccounts = asyncHandler(
     // becomes someone else's admin panel. 404, not 403 — a 403 confirms the
     // route exists.
     if (process.env.ALLOW_ADMIN_SEED !== "true") {
-      res.status(404).json({
-        success: false,
-        message: "Not Found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Not Found");
     }
 
     const outcomes = await seedAdmins();

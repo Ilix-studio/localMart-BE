@@ -1,0 +1,25 @@
+import { randomUUID } from "node:crypto";
+
+/**
+ * Field definitions every model file reuses.
+ *
+ * Optional fields are stored as `null`, never left out (`text`, `date`),
+ * so a document always has the same shape as the row the apps were built
+ * against. Ids are UUID strings in `_id` (`id`).
+ */
+
+export const id = { type: String, default: () => randomUUID() };
+export const text = { type: String, default: null };
+export const date = { type: Date, default: null };
+export const money = { type: Number, min: 0 };
+export const count = { type: Number, min: 0 };
+
+export const options = { versionKey: false as const, timestamps: true };
+/** For collections that never change a document after writing it, or only one field. */
+export const createdOnly = { versionKey: false as const, timestamps: { createdAt: true, updatedAt: false } };
+
+/** A unique key on a field that may be null: only documents that have a value take part. */
+export const uniqueWhenSet = (field: string) => ({
+  unique: true,
+  partialFilterExpression: { [field]: { $type: "string" } },
+});

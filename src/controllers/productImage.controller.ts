@@ -6,11 +6,9 @@ import { z } from "zod";
 import { cloudinaryConfigured } from "../config/cloudinaryConfig";
 import { deleteImage, uploadImageBuffer } from "../config/helperUpload";
 import { productImageUpload } from "../config/multerConfig";
-import { sendSuccess } from "../utils/apiResponse";
 import { ErrorResponse } from "../utils/errorResponse";
 import { parseRequest } from "../utils/parseRequest";
 
-const IMAGE_FOLDER = "local-mart/products";
 const deleteQuery = z.object({ publicId: z.string().min(1) });
 
 /** Runs multer and turns its size and count errors into 400s instead of 500s. */
@@ -22,6 +20,25 @@ export const receiveImages = (req: Request, res: Response, next: NextFunction) =
     next(err);
   });
 
+/** Hosts the images `receiveImages` took in, in this Cloudinary folder, and replies with their URLs. */
+const uploadImagesTo = (folder: string) =>
+  asyncHandler(async (req: Request, res: Response) => {
+    const files = (req as Request & { files?: Express.Multer.File[] }).files ?? [];
+    if (!files.length) {
+      throw ErrorResponse.validation("Attach JPG, PNG or WebP images under 5 MB");
+    }
+    if (!cloudinaryConfigured()) {
+      throw ErrorResponse.unavailable("Image upload is not available right now");
+    }
+    const images = await Promise.all(files.map((f) => uploadImageBuffer(f.buffer, folder)));
+    res.status(201).json({
+      success: true,
+      message: "Images uploaded",
+      count: images.length,
+      data: images,
+    });
+  });
+
 /**
  * @desc    Host product images and return their URLs
  * @route   POST /api/products/images   (multipart, field "images")
@@ -30,17 +47,16 @@ export const receiveImages = (req: Request, res: Response, next: NextFunction) =
  * The admin then puts the returned `url` in the product's `image` field.
  * Keep `publicId` if the image may need deleting later.
  */
-export const uploadProductImages = asyncHandler(async (req: Request, res: Response) => {
-  const files = (req as Request & { files?: Express.Multer.File[] }).files ?? [];
-  if (!files.length) {
-    throw ErrorResponse.validation("Attach JPG, PNG or WebP images under 5 MB");
-  }
-  if (!cloudinaryConfigured()) {
-    throw ErrorResponse.unavailable("Image upload is not available right now");
-  }
-  const images = await Promise.all(files.map((f) => uploadImageBuffer(f.buffer, IMAGE_FOLDER)));
-  sendSuccess(res, images, { status: 201, message: "Images uploaded" });
-});
+export const uploadProductImages = uploadImagesTo("local-mart/products");
+
+/**
+ * @desc    Host banner images and return their URLs
+ * @route   POST /api/banners/images   (multipart, field "images")
+ * @access  Admin
+ *
+ * The admin then puts the returned `url` in the banner's `image` field.
+ */
+export const uploadBannerImages = uploadImagesTo("local-mart/banners");
 
 /**
  * @desc    Delete a hosted product image
@@ -53,5 +69,5 @@ export const deleteProductImage = asyncHandler(async (req: Request, res: Respons
     throw ErrorResponse.unavailable("Image upload is not available right now");
   }
   await deleteImage(query.publicId);
-  sendSuccess(res, null, { message: "Image deleted" });
+  res.status(200).json({ success: true, message: "Image deleted", data: null });
 });

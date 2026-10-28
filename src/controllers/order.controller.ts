@@ -1,13 +1,15 @@
 import { Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
-import { ORDER_INCLUDE } from "../models/order.model";
-import { PRODUCT_INCLUDE } from "../models/product.model";
-import { ERROR_CODES } from "../utils/errorResponse";
+import { transaction } from "../models/db";
+import Customer from "../models/Customer";
+import Merchant from "../models/Merchant";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
+import { toPaise, toRupees } from "../utils/money";
 import { notifyNewOrder } from "../services/notification.service";
-import { toOrderDto } from "../services/order.service";
-import { APPROVAL_STATUS } from "../types/catalog.types";
+import { findCustomerAddress } from "../services/customer.service";
+import { createOrders, findOrdersWithDetails, toOrderDto } from "../services/order.service";
+import { findActiveProduct } from "../services/product.service";
 import { DRIVER_PAYOUT_RUPEES } from "../types/order.types";
 import { AuthedRequest } from "../types/auth.types";
 
@@ -36,54 +38,32 @@ export const createOrder = asyncHandler(
     };
 
     if (paymentMethod !== "gpay" && paymentMethod !== "phonepe") {
-      res.status(400).json({
-        success: false,
-        message: 'paymentMethod must be "gpay" or "phonepe"',
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation('paymentMethod must be "gpay" or "phonepe"');
     }
 
     if (!Array.isArray(items) || items.length === 0) {
-      res.status(400).json({
-        success: false,
-        message: "items must be a non-empty array",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("items must be a non-empty array");
     }
 
-    const customer = await prisma.customer.findUnique({
-      where: { id: String(req.auth?.id) },
-    });
+    const customer = await Customer.findOne({ _id: String(req.auth?.id) }, { _id: 1 }).lean<{
+      _id: string;
+    }>();
     if (!customer) {
-      res.status(404).json({
-        success: false,
-        message: "Customer not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Customer not found");
     }
 
-    const address = await prisma.address.findFirst({
-      where: { id: String(addressId), customerId: customer.id },
-    });
+    const address = await findCustomerAddress(customer._id, String(addressId));
     if (!address) {
-      res.status(400).json({
-        success: false,
-        message: "That address doesn't belong to this account",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("That address doesn't belong to this account");
     }
 
     const resolvedItems: {
       productId: string;
-      variantId?: string;
+      variantId: string | null;
       name: string;
       price: number;
       quantity: number;
-      merchantId?: string;
+      merchantId: string | null;
     }[] = [];
 
     for (const raw of items) {
@@ -92,26 +72,13 @@ export const createOrder = asyncHandler(
       const quantity = Number(raw.quantity);
 
       if (!productId || !Number.isFinite(quantity) || quantity < 1) {
-        res.status(400).json({
-          success: false,
-          message: "Each item needs a productId and a quantity of at least 1",
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-        return;
+        throw ErrorResponse.validation("Each item needs a productId and a quantity of at least 1");
       }
 
-      const product = await prisma.product.findFirst({
-        // A merchant's proposal isn't for sale until an admin approves it.
-        where: { productId, isActive: true, approvalStatus: APPROVAL_STATUS.APPROVED },
-        include: PRODUCT_INCLUDE,
-      });
+      // Active and approved: a merchant's proposal isn't for sale until an admin approves it.
+      const product = await findActiveProduct(productId);
       if (!product) {
-        res.status(400).json({
-          success: false,
-          message: `Product "${productId}" is no longer available`,
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-        return;
+        throw ErrorResponse.validation(`Product "${productId}" is no longer available`);
       }
 
       const variant = variantId
@@ -119,12 +86,7 @@ export const createOrder = asyncHandler(
         : undefined;
 
       if (variantId && !variant) {
-        res.status(400).json({
-          success: false,
-          message: `"${variantId}" is not a size of "${productId}"`,
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-        return;
+        throw ErrorResponse.validation(`"${variantId}" is not a size of "${productId}"`);
       }
 
       const price = variant
@@ -133,21 +95,16 @@ export const createOrder = asyncHandler(
           ? undefined
           : Number(product.price);
       if (price === undefined) {
-        res.status(400).json({
-          success: false,
-          message: `"${productId}" has no price to charge`,
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-        return;
+        throw ErrorResponse.validation(`"${productId}" has no price to charge`);
       }
 
       resolvedItems.push({
         productId,
-        variantId,
+        variantId: variantId ?? null,
         name: variant ? `${product.name}, ${variant.label}` : product.name,
         price,
         quantity,
-        merchantId: product.merchantId ?? undefined,
+        merchantId: product.merchantId,
       });
     }
 
@@ -156,17 +113,16 @@ export const createOrder = asyncHandler(
     const merchantIds = [
       ...new Set(resolvedItems.flatMap((i) => (i.merchantId ? [i.merchantId] : []))),
     ];
-    const closed = await prisma.merchant.findMany({
-      where: { id: { in: merchantIds }, isOpen: false },
-      select: { name: true, shopName: true },
-    });
+    const closed = await Merchant.find(
+      { _id: { $in: merchantIds }, isOpen: false },
+      { name: 1, shopName: 1 },
+    ).lean<{ name: string; shopName: string | null }[]>();
     if (closed.length > 0) {
-      res.status(409).json({
-        success: false,
-        message: `${closed.map((m) => m.shopName ?? m.name).join(", ")} is not taking orders right now`,
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw new ErrorResponse(
+        `${closed.map((m) => m.shopName ?? m.name).join(", ")} is not taking orders right now`,
+        409,
+        ERROR_CODES.VALIDATION_FAILED,
+      );
     }
 
     // One order per merchant, so each shop sees and fulfils only its own
@@ -179,24 +135,23 @@ export const createOrder = asyncHandler(
     }
 
     // All the orders land together or not at all.
-    const orders = await prisma.$transaction(
-      [...groups.entries()].map(([merchantId, lines]) =>
-        prisma.order.create({
-          data: {
-            customerId: customer.id,
-            merchantId,
-            items: { create: lines },
-            addressLabel: address.label,
-            addressLine1: address.line1,
-            addressCity: address.city,
-            addressState: address.state,
-            addressPincode: address.pincode,
-            paymentMethod,
-            total: lines.reduce((sum, l) => sum + l.price * l.quantity, 0),
-            driverPayout: DRIVER_PAYOUT_RUPEES,
-          },
-          include: ORDER_INCLUDE,
-        }),
+    const orders = await transaction((tx) =>
+      createOrders(
+        [...groups.entries()].map(([merchantId, lines]) => ({
+          customerId: customer._id,
+          merchantId,
+          items: lines,
+          addressLabel: address.label,
+          addressLine1: address.line1,
+          addressCity: address.city,
+          addressState: address.state,
+          addressPincode: address.pincode,
+          paymentMethod,
+          // Summed in paise, so the total never picks up float error.
+          total: toRupees(lines.reduce((sum, l) => sum + toPaise(l.price) * l.quantity, 0)),
+          driverPayout: DRIVER_PAYOUT_RUPEES,
+        })),
+        tx,
       ),
     );
 
@@ -221,12 +176,10 @@ export const createOrder = asyncHandler(
  */
 export const listMyOrders = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const orders = await prisma.order.findMany({
-      where: { customerId: String(req.auth?.id) },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: ORDER_INCLUDE,
-    });
+    const orders = await findOrdersWithDetails(
+      { customerId: String(req.auth?.id) },
+      { limit: 50 },
+    );
 
     res.status(200).json({
       success: true,
@@ -243,11 +196,7 @@ export const listMyOrders = asyncHandler(
  */
 export const listOrders = asyncHandler(
   async (_req: AuthedRequest, res: Response) => {
-    const orders = await prisma.order.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: ORDER_INCLUDE,
-    });
+    const orders = await findOrdersWithDetails({}, { limit: 50 });
 
     res.status(200).json({
       success: true,

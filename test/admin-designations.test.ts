@@ -3,21 +3,21 @@ import "./helpers/env";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import prisma from "../src/config/prisma";
+import Admin from "../src/models/Admin";
 import { ADMIN_DESIGNATIONS, PROFILE_STATUS } from "../src/types/auth.types";
 import { Api, startApp } from "./helpers/app";
-import { makeAdmin, makeMerchant, migrate, resetDatabase } from "./helpers/db";
+import { connect, disconnect, makeAdmin, makeMerchant, resetDatabase } from "./helpers/db";
 
 let api: Api;
 
 before(async () => {
-  migrate();
+  await connect();
   api = await startApp();
 });
 
 after(async () => {
   await api.close();
-  await prisma.$disconnect();
+  await disconnect();
 });
 
 beforeEach(resetDatabase);
@@ -54,9 +54,7 @@ describe("admin designations", () => {
 
   it("the database refuses a designation it doesn't know", async () => {
     await assert.rejects(
-      prisma.admin.create({
-        data: { name: "X", email: "x@test.local", password: "unused", designation: "Chairman" },
-      }),
+      Admin.create({ name: "X", email: "x@test.local", password: "unused", designation: "Chairman" }),
     );
   });
 });

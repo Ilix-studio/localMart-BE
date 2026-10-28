@@ -5,7 +5,6 @@ import { authOf } from "../middleware/authmiddleware";
 import * as catalog from "../services/catalog.service";
 import * as listings from "../services/listing.service";
 import { AuthedRequest } from "../types/auth.types";
-import { sendSuccess } from "../utils/apiResponse";
 import { parseRequest } from "../utils/parseRequest";
 import {
   createProductSchema,
@@ -35,7 +34,7 @@ import {
 export const browseCatalogue = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { query } = parseRequest(req, { query: listProductsQuery });
   const { products, page } = await listings.browseCatalogue(authOf(req).id, query);
-  sendSuccess(res, products, { meta: page });
+  res.status(200).json({ success: true, count: products.length, data: products, meta: page });
 });
 
 /**
@@ -44,7 +43,8 @@ export const browseCatalogue = asyncHandler(async (req: AuthedRequest, res: Resp
  * @access  Approved Merchant
  */
 export const listMyStock = asyncHandler(async (req: AuthedRequest, res: Response) => {
-  sendSuccess(res, await listings.listMyStock(authOf(req).id));
+  const stock = await listings.listMyStock(authOf(req).id);
+  res.status(200).json({ success: true, count: stock.length, data: stock });
 });
 
 /**
@@ -59,7 +59,7 @@ export const selectProduct = asyncHandler(async (req: AuthedRequest, res: Respon
     body: selectListingSchema,
   });
   const listing = await listings.selectProduct(authOf(req).id, params.productId, body);
-  sendSuccess(res, listing, { status: 201, message: "Product listed" });
+  res.status(201).json({ success: true, message: "Product listed", data: listing });
 });
 
 /**
@@ -74,7 +74,7 @@ export const updateMyListing = asyncHandler(async (req: AuthedRequest, res: Resp
     body: updateListingSchema,
   });
   const listing = await listings.updateMyListing(authOf(req).id, params.productId, body);
-  sendSuccess(res, listing, { message: "Listing updated" });
+  res.status(200).json({ success: true, message: "Listing updated", data: listing });
 });
 
 /**
@@ -88,7 +88,10 @@ export const adjustMyStock = asyncHandler(async (req: AuthedRequest, res: Respon
     params: productParams,
     body: adjustStockSchema,
   });
-  sendSuccess(res, await listings.adjustMyStock(authOf(req).id, params.productId, body));
+  res.status(200).json({
+    success: true,
+    data: await listings.adjustMyStock(authOf(req).id, params.productId, body),
+  });
 });
 
 /**
@@ -99,7 +102,7 @@ export const adjustMyStock = asyncHandler(async (req: AuthedRequest, res: Respon
 export const removeMyListing = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: productParams });
   const removed = await listings.removeMyListing(authOf(req).id, params.productId);
-  sendSuccess(res, removed, { message: "Product unlisted" });
+  res.status(200).json({ success: true, message: "Product unlisted", data: removed });
 });
 
 /**
@@ -111,7 +114,7 @@ export const removeMyListing = asyncHandler(async (req: AuthedRequest, res: Resp
 export const proposeProduct = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { body } = parseRequest(req, { body: createProductSchema });
   const proposal = await catalog.proposeProduct(authOf(req).id, body);
-  sendSuccess(res, proposal, { status: 201, message: "Product sent for review" });
+  res.status(201).json({ success: true, message: "Product sent for review", data: proposal });
 });
 
 /**
@@ -122,7 +125,7 @@ export const proposeProduct = asyncHandler(async (req: AuthedRequest, res: Respo
 export const listMyProposals = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { query } = parseRequest(req, { query: proposalsQuery });
   const { proposals, page } = await catalog.listProposals(query, authOf(req).id);
-  sendSuccess(res, proposals, { meta: page });
+  res.status(200).json({ success: true, count: proposals.length, data: proposals, meta: page });
 });
 
 /**
@@ -136,7 +139,7 @@ export const updateMyProposal = asyncHandler(async (req: AuthedRequest, res: Res
     body: updateProductSchema,
   });
   const proposal = await catalog.updateProposal(authOf(req).id, params.productId, body);
-  sendSuccess(res, proposal, { message: "Proposal updated" });
+  res.status(200).json({ success: true, message: "Proposal updated", data: proposal });
 });
 
 /**
@@ -147,5 +150,5 @@ export const updateMyProposal = asyncHandler(async (req: AuthedRequest, res: Res
 export const withdrawProposal = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: productParams });
   const withdrawn = await catalog.withdrawProposal(authOf(req).id, params.productId);
-  sendSuccess(res, withdrawn, { message: "Proposal withdrawn" });
+  res.status(200).json({ success: true, message: "Proposal withdrawn", data: withdrawn });
 });

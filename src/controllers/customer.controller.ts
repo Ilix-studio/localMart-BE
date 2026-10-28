@@ -1,9 +1,11 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
+import { Doc, toRow } from "../models/db";
+import Address, { type IAddress } from "../models/Address";
+import Customer, { type ICustomer } from "../models/Customer";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { verifyFirebaseIdToken } from "../services/firebase.service";
 import {
   signCustomerToken,
@@ -11,6 +13,22 @@ import {
   toCustomerProfile,
 } from "../services/customer.service";
 import { AuthedRequest } from "../types/auth.types";
+
+const findCustomer = async (filter: Partial<Pick<Doc<ICustomer>, "_id" | "firebaseUid" | "phoneNumber">>) => {
+  const doc = await Customer.findOne(filter).lean<Doc<ICustomer>>();
+  return doc && toRow(doc);
+};
+
+/** The customer as changed. One deleted meanwhile is a 404 (orFail). */
+const updateCustomer = async (id: string, changes: Partial<ICustomer>): Promise<ICustomer> =>
+  toRow(
+    await Customer.findOneAndUpdate({ _id: id }, { $set: changes }, { returnDocument: "after" })
+      .orFail()
+      .lean<Doc<ICustomer>>(),
+  );
+
+const createCustomer = async (fields: Pick<ICustomer, "firebaseUid" | "phoneNumber"> & Partial<ICustomer>) =>
+  toRow((await Customer.create(fields)).toObject<Doc<ICustomer>>());
 
 /**
  * @desc    Exchange a Firebase phone-OTP token for a session
@@ -26,62 +44,38 @@ export const loginCustomer = asyncHandler(
     const { idToken } = req.body;
 
     if (!idToken) {
-      res.status(400).json({
-        success: false,
-        message: "idToken is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("idToken is required");
     }
 
     const verified = await verifyFirebaseIdToken(idToken);
 
     if (!verified.ok) {
       logger.info("Failed Customer login: Firebase token rejected");
-      res.status(verified.status).json({
-        success: false,
-        message: verified.message,
-        code: verified.code,
-      });
-      return;
+      throw new ErrorResponse(verified.message, verified.status, verified.code);
     }
 
     const { uid, phone_number: phoneNumber } = verified.decoded;
 
     if (!phoneNumber) {
-      res.status(400).json({
-        success: false,
-        message: "This sign-in has no phone number. Customers must use phone OTP.",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation(
+        "This sign-in has no phone number. Customers must use phone OTP.",
+      );
     }
 
     // Matches on uid first, then phone number: a customer who re-registers
     // their number in Firebase comes back with a new uid, and matching only
     // on uid would strand their order history behind a duplicate record.
     const existing =
-      (await prisma.customer.findUnique({ where: { firebaseUid: uid } })) ??
-      (await prisma.customer.findUnique({ where: { phoneNumber } }));
+      (await findCustomer({ firebaseUid: uid })) ?? (await findCustomer({ phoneNumber }));
 
     if (existing && !existing.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
     const isNew = !existing;
     const customer = existing
-      ? await prisma.customer.update({
-          where: { id: existing.id },
-          data: { firebaseUid: uid, lastLoginAt: new Date() },
-        })
-      : await prisma.customer.create({
-          data: { firebaseUid: uid, phoneNumber, lastLoginAt: new Date() },
-        });
+      ? await updateCustomer(existing.id, { firebaseUid: uid, lastLoginAt: new Date() })
+      : await createCustomer({ firebaseUid: uid, phoneNumber, lastLoginAt: new Date() });
 
     const token = signCustomerToken(customer);
     logger.info(`Customer logged in: ${customer.phoneNumber}`);
@@ -120,22 +114,12 @@ export const loginCustomerDev = asyncHandler(
       process.env.NODE_ENV === "production" ||
       process.env.ALLOW_DEV_LOGIN !== "true"
     ) {
-      res.status(404).json({
-        success: false,
-        message: "Not Found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Not Found");
     }
 
     const phoneNumber = String(req.body?.phoneNumber ?? "").trim();
     if (!/^\+?\d{10,15}$/.test(phoneNumber)) {
-      res.status(400).json({
-        success: false,
-        message: "A phone number of 10 to 15 digits is required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("A phone number of 10 to 15 digits is required");
     }
 
     // "signup" and "signin" are explicit so a mistyped number can't silently
@@ -143,46 +127,26 @@ export const loginCustomerDev = asyncHandler(
     const intent = req.body?.intent;
     const name = String(req.body?.name ?? "").trim() || undefined;
 
-    const existing = await prisma.customer.findUnique({ where: { phoneNumber } });
+    const existing = await findCustomer({ phoneNumber });
     if (intent === "signup" && existing) {
-      res.status(409).json({
-        success: false,
-        message: "An account with this number already exists. Sign in instead.",
-        code: ERROR_CODES.ALREADY_EXISTS,
-      });
-      return;
+      throw ErrorResponse.conflict("An account with this number already exists. Sign in instead.");
     }
     if (intent === "signin" && !existing) {
-      res.status(404).json({
-        success: false,
-        message: "No account with this number. Sign up first.",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("No account with this number. Sign up first.");
     }
     if (existing && !existing.isActive) {
-      res.status(403).json({
-        success: false,
-        message: "Account is deactivated",
-        code: ERROR_CODES.ACCOUNT_DISABLED,
-      });
-      return;
+      throw new ErrorResponse("Account is deactivated", 403, ERROR_CODES.ACCOUNT_DISABLED);
     }
 
     const isNew = !existing;
     const customer = existing
-      ? await prisma.customer.update({
-          where: { id: existing.id },
-          data: { lastLoginAt: new Date() },
-        })
-      : await prisma.customer.create({
-          data: {
-            // Namespaced so it can never collide with a real Firebase uid.
-            firebaseUid: `dev:${phoneNumber}`,
-            phoneNumber,
-            name,
-            lastLoginAt: new Date(),
-          },
+      ? await updateCustomer(existing.id, { lastLoginAt: new Date() })
+      : await createCustomer({
+          // Namespaced so it can never collide with a real Firebase uid.
+          firebaseUid: `dev:${phoneNumber}`,
+          phoneNumber,
+          name: name ?? null,
+          lastLoginAt: new Date(),
         });
 
     logger.warn(`DEV LOGIN used for customer ${phoneNumber}`);
@@ -209,17 +173,10 @@ export const loginCustomerDev = asyncHandler(
  */
 export const getCustomerProfile = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const customer = await prisma.customer.findUnique({
-      where: { id: String(req.auth?.id) },
-    });
+    const customer = await findCustomer({ _id: String(req.auth?.id) });
 
     if (!customer) {
-      res.status(404).json({
-        success: false,
-        message: "Customer not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Customer not found");
     }
 
     res.status(200).json({ success: true, data: toCustomerProfile(customer) });
@@ -235,29 +192,17 @@ export const updateCustomerProfile = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
     const { name, email, area } = req.body;
 
-    const found = await prisma.customer.findUnique({
-      where: { id: String(req.auth?.id) },
-    });
+    const found = await findCustomer({ _id: String(req.auth?.id) });
 
     if (!found) {
-      res.status(404).json({
-        success: false,
-        message: "Customer not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Customer not found");
     }
 
     // phoneNumber and firebaseUid are owned by Firebase, never by this route.
-    const customer = await prisma.customer.update({
-      where: { id: found.id },
-      data: {
-        ...(name !== undefined ? { name: String(name).trim() } : {}),
-        ...(email !== undefined
-          ? { email: String(email).toLowerCase().trim() }
-          : {}),
-        ...(area !== undefined ? { area: String(area).trim() } : {}),
-      },
+    const customer = await updateCustomer(found.id, {
+      ...(name !== undefined ? { name: String(name).trim() } : {}),
+      ...(email !== undefined ? { email: String(email).toLowerCase().trim() } : {}),
+      ...(area !== undefined ? { area: String(area).trim() } : {}),
     });
 
     res.status(200).json({
@@ -275,23 +220,19 @@ export const updateCustomerProfile = asyncHandler(
  */
 export const listAddresses = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const customer = await prisma.customer.findUnique({
-      where: { id: String(req.auth?.id) },
-      include: { addresses: { orderBy: { createdAt: "asc" } } },
-    });
+    const customer = await findCustomer({ _id: String(req.auth?.id) });
 
     if (!customer) {
-      res.status(404).json({
-        success: false,
-        message: "Customer not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Customer not found");
     }
 
     res.status(200).json({
       success: true,
-      data: customer.addresses.map(toAddressDto),
+      data: (
+        await Address.find({ customerId: customer.id })
+          .sort({ createdAt: 1, _id: 1 })
+          .lean<Doc<IAddress>[]>()
+      ).map((address) => toAddressDto(toRow(address))),
     });
   },
 );
@@ -306,37 +247,27 @@ export const addAddress = asyncHandler(
     const { label, line1, city, state, pincode } = req.body;
 
     if (!label || !line1 || !city || !state || !pincode) {
-      res.status(400).json({
-        success: false,
-        message: "label, line1, city, state and pincode are all required",
-        code: ERROR_CODES.VALIDATION_FAILED,
-      });
-      return;
+      throw ErrorResponse.validation("label, line1, city, state and pincode are all required");
     }
 
-    const customer = await prisma.customer.findUnique({
-      where: { id: String(req.auth?.id) },
-    });
+    const customer = await findCustomer({ _id: String(req.auth?.id) });
 
     if (!customer) {
-      res.status(404).json({
-        success: false,
-        message: "Customer not found",
-        code: ERROR_CODES.NOT_FOUND,
-      });
-      return;
+      throw ErrorResponse.notFound("Customer not found");
     }
 
-    const saved = await prisma.address.create({
-      data: {
-        customerId: customer.id,
-        label: String(label).trim(),
-        line1: String(line1).trim(),
-        city: String(city).trim(),
-        state: String(state).trim(),
-        pincode: String(pincode).trim(),
-      },
-    });
+    const saved = toRow(
+      (
+        await Address.create({
+          customerId: customer.id,
+          label: String(label).trim(),
+          line1: String(line1).trim(),
+          city: String(city).trim(),
+          state: String(state).trim(),
+          pincode: String(pincode).trim(),
+        })
+      ).toObject(),
+    );
     logger.info(`Address added for customer: ${customer.phoneNumber}`);
 
     res.status(201).json({

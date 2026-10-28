@@ -1,12 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import * as addressModel from "../models/address.model";
-import { Db, transaction } from "../models/db";
-import * as listingModel from "../models/listing.model";
-import * as orderModel from "../models/order.model";
-import * as paymentModel from "../models/payment.model";
-import type { PaymentWithOrders } from "../models/payment.model";
-import * as productModel from "../models/product.model";
+import { Db, Doc, toRow, transaction } from "../models/db";
+import Payment, { type IPayment } from "../models/Payment";
 import { DRIVER_PAYOUT_RUPEES, ORDER_STATUS } from "../types/order.types";
 import {
   CHECKOUT_HOLD_MINUTES,
@@ -17,11 +12,136 @@ import {
 } from "../types/payment.types";
 import ErrorResponse from "../utils/errorResponse";
 import logger from "../utils/logger";
-import { toRupeeDecimal, toRupees } from "../utils/money";
+import { toRupees } from "../utils/money";
 import type { CheckoutInput } from "../validators/cart.validator";
 import { PricedLine, loadPricedCart } from "./cart.service";
-import { OrderDto, toOrderDto } from "./order.service";
+import { findCustomerAddress } from "./customer.service";
+import { returnListingStock, takeListingStock } from "./listing.service";
+import {
+  createOrders,
+  findItemsOfPayment,
+  findOrdersOfPayment,
+  moveOrdersOfPayment,
+  NewOrder,
+  OrderDto,
+  OrderWithDetails,
+  toOrderDto,
+} from "./order.service";
+import { returnProductStock, takeProductStock } from "./product.service";
 import { createRazorpayOrder, razorpayKeyId } from "./razorpay.service";
+
+// ---- Payment queries ----
+
+/*
+ * Payments: one per checkout, covering an order per shop.
+ * `providerOrderId` is the Razorpay order it is paid against.
+ *
+ * Status moves only forward, and every move is a guarded update (the filter
+ * holds `status: <from>`), so two writers racing on one payment can't both
+ * win:
+ *
+ *   created -> paid | cancelled | expired
+ *   cancelled | expired -> refund_due   (the money arrived after it lapsed)
+ */
+
+export type PaymentWithOrders = IPayment & { orders: OrderWithDetails[] };
+
+/** A new payment, with the orders it covers. Its id is chosen by the caller. */
+type NewPayment = Pick<
+  IPayment,
+  "id" | "customerId" | "providerOrderId" | "amountPaise" | "expiresAt"
+> & {
+  idempotencyKey?: string | null;
+  orders: Omit<NewOrder, "paymentId">[];
+};
+
+const withOrders = async (payment: IPayment | null, db?: Db): Promise<PaymentWithOrders | null> =>
+  payment && { ...payment, orders: await findOrdersOfPayment(payment.id, db) };
+
+/** A payment with the orders it covers, written together (inside the caller's transaction). */
+const createPaymentWithOrders = async (
+  { id, orders, ...payment }: NewPayment,
+  db?: Db,
+): Promise<PaymentWithOrders> => {
+  const [doc] = await Payment.create([{ _id: id, ...payment }], { session: db });
+  const created = await createOrders(
+    orders.map((o) => ({ ...o, paymentId: id })),
+    db,
+  );
+  return { ...toRow(doc.toObject<Doc<IPayment>>()), orders: created };
+};
+
+/** One of this customer's payments. Someone else's is simply not found. */
+const findCustomerPayment = async (
+  customerId: string,
+  paymentId: string,
+): Promise<PaymentWithOrders | null> => {
+  const doc = await Payment.findOne({ _id: paymentId, customerId }).lean<Doc<IPayment>>();
+  return withOrders(doc && toRow(doc));
+};
+
+/** The same lookup, without the orders, for a check before a write. */
+export const findCustomerPaymentRef = async (
+  customerId: string,
+  paymentId: string,
+): Promise<{ id: string; providerOrderId: string } | null> => {
+  const doc = await Payment.findOne(
+    { _id: paymentId, customerId },
+    { providerOrderId: 1 },
+  ).lean<{ _id: string; providerOrderId: string }>();
+  return doc && toRow(doc);
+};
+
+const findPaymentByKey = async (
+  customerId: string,
+  idempotencyKey: string,
+): Promise<PaymentWithOrders | null> => {
+  const doc = await Payment.findOne({ customerId, idempotencyKey }).lean<Doc<IPayment>>();
+  return withOrders(doc && toRow(doc));
+};
+
+/**
+ * This customer's open (unpaid) payments, except one started with
+ * `exceptKey`: the request retrying that one must not cancel it.
+ */
+const findOpenPaymentIds = async (
+  customerId: string,
+  exceptKey?: string,
+  db?: Db,
+): Promise<string[]> =>
+  Payment.distinct("_id", {
+    customerId,
+    status: PAYMENT_STATUS.CREATED,
+    // $ne also matches payments with no key at all, as it should.
+    ...(exceptKey ? { idempotencyKey: { $ne: exceptKey } } : {}),
+  }).session(db ?? null);
+
+/** Open payments past their hold, oldest first. */
+const findExpiredPaymentIds = async (now: Date, limit: number): Promise<string[]> =>
+  (
+    await Payment.find({ status: PAYMENT_STATUS.CREATED, expiresAt: { $lt: now } }, { _id: 1 })
+      .sort({ expiresAt: 1 })
+      .limit(limit)
+      .lean<{ _id: string }[]>()
+  ).map((p) => p._id);
+
+// ---- Status moves (each true only for the writer that made it) ----
+
+/** created -> cancelled | expired. */
+const closeOpenPayment = async (
+  paymentId: string,
+  status: typeof PAYMENT_STATUS.CANCELLED | typeof PAYMENT_STATUS.EXPIRED,
+  db?: Db,
+): Promise<boolean> => {
+  const { matchedCount } = await Payment.updateOne(
+    { _id: paymentId, status: PAYMENT_STATUS.CREATED },
+    { $set: { status } },
+    { session: db },
+  );
+  return matchedCount === 1;
+};
+
+// ---- Checkout ----
 
 const SWEEP_BATCH = 50;
 
@@ -51,7 +171,7 @@ export interface CheckoutDto {
 
 const PAYMENT_STATUS_VALUES = Object.values(PAYMENT_STATUS);
 
-/** Narrows the stored string. The column's CHECK constraint allows only these. */
+/** Narrows the stored string. The schema's enum allows only these. */
 const toPaymentStatus = (value: string): PaymentStatus => {
   const status = PAYMENT_STATUS_VALUES.find((s) => s === value);
   if (!status) throw new Error(`Unknown payment status "${value}"`);
@@ -86,32 +206,27 @@ export const loadCheckout = async (
   customerId: string,
   paymentId: string,
 ): Promise<CheckoutDto> => {
-  const payment = await paymentModel.findForCustomer(customerId, paymentId);
+  const payment = await findCustomerPayment(customerId, paymentId);
   if (!payment) throw ErrorResponse.notFound("Payment not found");
   return toCheckoutDto(payment);
 };
 
 // ---- Holding and returning stock ----
 
-/** A fixed lock order, so two checkouts sharing products can't deadlock. */
-const lockKey = (l: PricedLine): string =>
-  `${l.product.id}:${l.line.variantId}:${l.line.sellerId}`;
-
 /**
  * Takes each line's quantity off the shelf until the checkout is paid or
- * lapses. Guarded in SQL (`stockCount >= quantity`), so two checkouts can
- * never both take the last one: the loser gets OUT_OF_STOCK.
+ * lapses. Each take is one atomic update guarded by `stockCount >= quantity`,
+ * so two checkouts can never both take the last one: the loser gets
+ * OUT_OF_STOCK (or, when their transactions collide, is re-run and then does).
  */
 const holdStock = async (tx: Db, lines: PricedLine[]): Promise<void> => {
-  const ordered = [...lines].sort((a, b) => lockKey(a).localeCompare(lockKey(b)));
-
-  // Bounded by MAX_CART_LINES. Sequential on purpose: one transaction, one
-  // connection, and the lock order above only holds if the writes keep it.
-  for (const l of ordered) {
+  // Bounded by MAX_CART_LINES. Sequential on purpose: a transaction runs one
+  // query at a time.
+  for (const l of lines) {
     const slot = { productRef: l.product.id, variantId: l.variant?.variantId };
     const taken = l.merchantId
-      ? await listingModel.takeStock({ ...slot, merchantId: l.merchantId }, l.line.quantity, tx)
-      : await productModel.takeStock(slot, l.line.quantity, tx);
+      ? await takeListingStock({ ...slot, merchantId: l.merchantId }, l.line.quantity, tx)
+      : await takeProductStock(slot, l.line.quantity, tx);
     if (!taken) {
       throw ErrorResponse.outOfStock(`${l.name} just sold out. Review your cart.`);
     }
@@ -131,17 +246,17 @@ const releaseCheckout = async (
   paymentId: string,
   status: typeof PAYMENT_STATUS.CANCELLED | typeof PAYMENT_STATUS.EXPIRED,
 ): Promise<boolean> => {
-  if (!(await paymentModel.closeOpen(paymentId, status, tx))) return false;
+  if (!(await closeOpenPayment(paymentId, status, tx))) return false;
 
   // Back to whoever it was taken from: a shop's listing, or Local Mart.
-  for (const { merchantId, ...item } of await orderModel.findItemsOfPayment(paymentId, tx)) {
+  for (const { merchantId, ...item } of await findItemsOfPayment(paymentId, tx)) {
     if (merchantId) {
-      await listingModel.returnStock({ ...item, merchantId }, tx);
+      await returnListingStock({ ...item, merchantId }, tx);
     } else {
-      await productModel.returnStock(item, tx);
+      await returnProductStock(item, tx);
     }
   }
-  await orderModel.moveOrdersOfPayment(
+  await moveOrdersOfPayment(
     paymentId,
     ORDER_STATUS.AWAITING_PAYMENT,
     ORDER_STATUS.CANCELLED,
@@ -160,7 +275,7 @@ const releaseOpenCheckouts = async (
   customerId: string,
   idempotencyKey?: string,
 ): Promise<void> => {
-  for (const id of await paymentModel.findOpenIds(customerId, idempotencyKey, tx)) {
+  for (const id of await findOpenPaymentIds(customerId, idempotencyKey, tx)) {
     await releaseCheckout(tx, id, PAYMENT_STATUS.CANCELLED);
   }
 };
@@ -204,7 +319,7 @@ export const checkout = async (
   idempotencyKey?: string,
 ): Promise<{ checkout: CheckoutDto; replayed: boolean }> => {
   if (idempotencyKey) {
-    const previous = await paymentModel.findByIdempotencyKey(customerId, idempotencyKey);
+    const previous = await findPaymentByKey(customerId, idempotencyKey);
     if (previous) return { checkout: toCheckoutDto(previous), replayed: true };
   }
 
@@ -214,7 +329,7 @@ export const checkout = async (
 
   const [lines, address] = await Promise.all([
     loadPricedCart(customerId),
-    addressModel.findForCustomer(customerId, input.addressId),
+    findCustomerAddress(customerId, input.addressId),
   ]);
   if (!address) throw ErrorResponse.validation("That address doesn't belong to this account");
   if (lines.length === 0) throw ErrorResponse.validation("Your cart is empty");
@@ -251,7 +366,7 @@ export const checkout = async (
       await releaseOpenCheckouts(tx, customerId, idempotencyKey);
       await holdStock(tx, lines);
 
-      return paymentModel.createWithOrders(
+      return createPaymentWithOrders(
         {
           id: paymentId,
           customerId,
@@ -270,13 +385,13 @@ export const checkout = async (
             addressCity: address.city,
             addressState: address.state,
             addressPincode: address.pincode,
-            total: toRupeeDecimal(sumPaise(shopLines)),
+            total: toRupees(sumPaise(shopLines)),
             driverPayout: DRIVER_PAYOUT_RUPEES,
             items: shopLines.map((l) => ({
               productId: l.product.productId,
               variantId: l.line.variantId || null,
               name: l.name,
-              price: toRupeeDecimal(l.unitPaise),
+              price: toRupees(l.unitPaise),
               quantity: l.line.quantity,
               merchantId: l.merchantId,
             })),
@@ -285,7 +400,6 @@ export const checkout = async (
         tx,
       );
     },
-    { timeout: 15_000 },
   );
   logger.info(
     `Checkout ${payment.id}: ${payment.orders.length} order(s), ${amountPaise} paise, customer ${customerId}`,
@@ -298,7 +412,7 @@ export const cancelCheckout = async (
   customerId: string,
   paymentId: string,
 ): Promise<CheckoutDto> => {
-  const payment = await paymentModel.findRefForCustomer(customerId, paymentId);
+  const payment = await findCustomerPaymentRef(customerId, paymentId);
   if (!payment) throw ErrorResponse.notFound("Payment not found");
 
   const released = await transaction((tx) =>
@@ -317,10 +431,10 @@ export const cancelCheckout = async (
 
 /**
  * Releases checkouts nobody paid for in time. Each in its own transaction,
- * so a large batch never holds every row's lock at once.
+ * so one lapsed checkout that fails to release never holds up the rest.
  */
 export const releaseExpiredCheckouts = async (now = new Date()): Promise<number> => {
-  const due = await paymentModel.findExpiredIds(now, SWEEP_BATCH);
+  const due = await findExpiredPaymentIds(now, SWEEP_BATCH);
 
   let released = 0;
   for (const id of due) {

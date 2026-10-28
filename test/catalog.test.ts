@@ -3,31 +3,33 @@ import "./helpers/env";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
-import prisma from "../src/config/prisma";
+import Listing from "../src/models/Listing";
+import Product from "../src/models/Product";
 import * as catalogService from "../src/services/catalog.service";
 import * as notifications from "../src/services/notification.service";
 import { MAX_SYNC_ROWS } from "../src/validators/catalog.validator";
 import { Api, startApp } from "./helpers/app";
 import {
+  connect,
+  disconnect,
   makeAdmin,
   makeCustomer,
   makeListing,
   makeMerchant,
   makeProduct,
-  migrate,
   resetDatabase,
 } from "./helpers/db";
 
 let api: Api;
 
 before(async () => {
-  migrate();
+  await connect();
   api = await startApp();
 });
 
 after(async () => {
   await api.close();
-  await prisma.$disconnect();
+  await disconnect();
 });
 
 beforeEach(async () => {
@@ -46,7 +48,7 @@ const newProduct = {
 };
 
 const stockOf = async (productId: string) =>
-  (await prisma.product.findUniqueOrThrow({ where: { productId } })).stockCount;
+  (await Product.findOne({ productId }).orFail()).stockCount;
 
 describe("GET /api/products (public)", () => {
   it("lists active products a page at a time, with the catalog mode", async () => {
@@ -160,7 +162,7 @@ describe("admin product writes", () => {
       assert.equal(r.status, 403);
       assert.equal(r.body.code, "FORBIDDEN");
     }
-    assert.equal(await prisma.product.count(), 0);
+    assert.equal(await Product.countDocuments(), 0);
   });
 
   it("create validates the payload and ignores fields a caller may not set", async () => {
@@ -195,7 +197,7 @@ describe("admin product writes", () => {
     assert.equal(created.body.message, "Product created");
     assert.equal(created.body.data.id, "smoke-ghee");
     assert.equal(created.body.data.price, 249.5);
-    const row = await prisma.product.findUniqueOrThrow({ where: { productId: "smoke-ghee" } });
+    const row = await Product.findOne({ productId: "smoke-ghee" }).orFail();
     assert.equal(row.merchantId, null, "merchantId in the body is not an owner");
   });
 
@@ -416,7 +418,7 @@ describe("merchant listings", () => {
     });
     assert.equal(floored.body.data.stockCount, 0, "floors at zero");
 
-    const otherShop = await prisma.listing.findFirstOrThrow({ where: { merchantId: shopB.id } });
+    const otherShop = await Listing.findOne({ merchantId: shopB.id }).orFail();
     assert.equal(Number(otherShop.price), 245);
     assert.equal(otherShop.stockCount, 1);
     assert.equal(otherShop.isActive, true);
@@ -440,7 +442,7 @@ describe("merchant listings", () => {
       body: { price: 1 },
     });
     assert.equal(gone.status, 404);
-    assert.equal(await prisma.listing.count({ where: { merchantId: shopB.id } }), 1);
+    assert.equal(await Listing.countDocuments({ merchantId: shopB.id }), 1);
   });
 
   it("an admin dropping a size drops it from every shop's listing", async () => {
@@ -460,8 +462,8 @@ describe("merchant listings", () => {
     });
 
     assert.equal(r.status, 200);
-    const sizes = await prisma.listingVariant.findMany({ where: { listing: { merchantId: veg.id } } });
-    assert.deepEqual(sizes.map((s) => s.variantId), ["500g"]);
+    const listing = await Listing.findOne({ merchantId: veg.id }).orFail();
+    assert.deepEqual(listing.variants.map((s) => s.variantId), ["500g"]);
   });
 
   it("a merchant on document hold can't sell", async () => {
@@ -619,7 +621,7 @@ describe("merchant proposals", () => {
       token: grocer.token,
     });
     assert.equal(withdrawn.status, 200);
-    assert.equal(await prisma.product.count({ where: { productId: "second-ghee" } }), 0);
+    assert.equal(await Product.countDocuments({ productId: "second-ghee" }), 0);
   });
 
   it("a proposal sent without an id gets a generated one", async () => {
@@ -680,8 +682,8 @@ describe("stock sync", () => {
       assert.deepEqual(r.body.data, { updated: 2, mode: "live" });
     }
     assert.equal(await stockOf("ghee"), 7);
-    const size = await prisma.productVariant.findFirstOrThrow({ where: { variantId: "500g" } });
-    assert.equal(size.stockCount, 3);
+    const sized = await Product.findOne({ "variants.variantId": "500g" }).orFail();
+    assert.equal(sized.variants.find((v) => v.variantId === "500g")?.stockCount, 3);
   });
 
   it("one bad row rejects the whole batch", async () => {
@@ -817,7 +819,7 @@ describe("stock sync", () => {
 
     assert.deepEqual(replies.map((r) => r.status), [200, 200, 200, 200, 200, 200]);
     const counts = new Set(
-      (await prisma.product.findMany({ select: { stockCount: true } })).map((p) => p.stockCount),
+      (await Product.find({}, { stockCount: 1 })).map((p) => p.stockCount),
     );
     assert.equal(counts.size, 1, `rows from different batches: ${[...counts]}`);
   });
@@ -848,9 +850,8 @@ describe("error replies", () => {
 
   it("a database outage is a 503, not a client error", async () => {
     mock.method(catalogService, "listProducts", async () => {
-      throw Object.assign(new Error("Can't reach database server"), {
-        name: "PrismaClientKnownRequestError",
-        code: "P1001",
+      throw Object.assign(new Error("Server selection timed out after 10000 ms"), {
+        name: "MongooseServerSelectionError",
       });
     });
 

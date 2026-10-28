@@ -1,7 +1,7 @@
-import * as listingModel from "../models/listing.model";
-import type { ListingWithProduct, OfferColumns, SizeColumns } from "../models/listing.model";
-import * as merchantModel from "../models/merchant.model";
-import * as productModel from "../models/product.model";
+import { Db, Doc, toRow } from "../models/db";
+import Listing, { type IListing, type ListingVariant } from "../models/Listing";
+import Merchant from "../models/Merchant";
+import Product, { type IProduct } from "../models/Product";
 import {
   ApprovalStatus,
   CategorySlug,
@@ -22,7 +22,234 @@ import type {
   SelectListingInput,
   UpdateListingInput,
 } from "../validators/listing.validator";
-import { ProductDto, toProductDto } from "./product.service";
+import { findActiveProduct, findProductPage, ProductDto, toProductDto } from "./product.service";
+
+// ---- Queries ----
+
+/** The business types a merchant registered with; undefined if no such merchant. */
+const findBusinessTypes = async (merchantId: string): Promise<string[] | undefined> =>
+  (
+    await Merchant.findOne({ _id: merchantId }, { businessTypes: 1 }).lean<{
+      businessTypes: string[];
+    }>()
+  )?.businessTypes;
+
+/*
+ * Listings: a shop selling a catalogue product at its own
+ * price, from its own stock. One per shop and product. A product sold in
+ * sizes is priced and stocked per size (the listing's `variants`, keyed by
+ * the size's stable `variantId`); a fixed-pack one on the listing itself.
+ */
+
+/** A shop's listing with the catalogue product it sells. */
+export type ListingWithProduct = IListing & { product: IProduct };
+
+/** What a shop sets: a fixed-pack price and stock, or its sizes. */
+export interface OfferColumns {
+  price?: number | null;
+  stockCount?: number | null;
+  isActive?: boolean;
+}
+
+export type SizeColumns = ListingVariant;
+
+/** Attaches each listing's catalogue product. A listing whose product is gone is dropped. */
+const withListingProducts = async (listings: IListing[], db?: Db): Promise<ListingWithProduct[]> => {
+  if (listings.length === 0) return [];
+  const products = await Product.find(
+    { _id: { $in: [...new Set(listings.map((l) => l.productRef))] } },
+    null,
+    { session: db },
+  ).lean<Doc<IProduct>[]>();
+  const byId = new Map(products.map((p) => [p._id, toRow(p)]));
+  return listings.flatMap((l) => {
+    const product = byId.get(l.productRef);
+    return product ? [{ ...l, product }] : [];
+  });
+};
+
+const withListingProduct = async (doc: Doc<IListing> | null, db?: Db) =>
+  doc ? ((await withListingProducts([toRow(doc)], db))[0] ?? null) : null;
+
+/** Every listing this shop has, on or off, by product name. */
+const findMerchantListings = async (merchantId: string): Promise<ListingWithProduct[]> => {
+  const listings = await withListingProducts(
+    (await Listing.find({ merchantId }).lean<Doc<IListing>[]>()).map(toRow),
+  );
+  return listings.sort(
+    (a, b) => a.product.name.localeCompare(b.product.name) || a.id.localeCompare(b.id),
+  );
+};
+
+/** This shop's listing of a product, by the product's public id. */
+const findMerchantListing = async (
+  merchantId: string,
+  productId: string,
+): Promise<ListingWithProduct | null> => {
+  const product = await Product.findOne({ productId }, { _id: 1 }).lean<{ _id: string }>();
+  if (!product) return null;
+  return withListingProduct(
+    await Listing.findOne({ merchantId, productRef: product._id }).lean<Doc<IListing>>(),
+  );
+};
+
+/** Which of these products the shop already lists (on or off). */
+const findListedProductRefs = async (
+  merchantId: string,
+  productRefs: string[],
+): Promise<Set<string>> =>
+  new Set(await Listing.distinct("productRef", { merchantId, productRef: { $in: productRefs } }));
+
+/** A shop starts selling a product. A second listing of it fails on the unique key (409). */
+export const createListing = async (
+  merchantId: string,
+  productRef: string,
+  offer: OfferColumns,
+  sizes: SizeColumns[] = [],
+  db?: Db,
+): Promise<ListingWithProduct> => {
+  const [doc] = await Listing.create([{ merchantId, productRef, ...offer, variants: sizes }], {
+    session: db,
+  });
+  const listing = await withListingProduct(doc.toObject<Doc<IListing>>(), db);
+  if (!listing) throw new Error(`Listing ${doc._id} has no product ${productRef}`);
+  return listing;
+};
+
+/**
+ * Changes a listing. Passing `sizes` replaces the sizes the shop sells; the
+ * sizes live inside the listing, so that is one atomic write.
+ */
+const updateListing = async (
+  id: string,
+  offer: OfferColumns,
+  sizes?: SizeColumns[],
+): Promise<ListingWithProduct> => {
+  const doc = await Listing.findOneAndUpdate(
+    { _id: id },
+    { $set: { ...offer, ...(sizes ? { variants: sizes } : {}) } },
+    { returnDocument: "after" },
+  )
+    .orFail()
+    .lean<Doc<IListing>>();
+  const listing = await withListingProduct(doc);
+  if (!listing) throw new Error(`Listing ${id} has no product`);
+  return listing;
+};
+
+/** The shop stops selling the product. Its cart lines stay, marked unbuyable. */
+const removeListing = async (id: string): Promise<void> => {
+  await Listing.deleteOne({ _id: id });
+};
+
+/**
+ * Where a shop's count lives: one size of its listing (`variantId`), or the
+ * listing itself for a fixed-pack product.
+ */
+export interface ListingSlot {
+  merchantId: string;
+  productRef: string;
+  variantId?: string;
+}
+
+/**
+ * Adds or removes stock relative to what is there, in the database, flooring
+ * at zero: two taps on a stepper, or a sale landing at the same moment, add
+ * up rather than overwrite each other. One update pipeline, so the read and
+ * the write can't be split by another writer.
+ */
+const adjustListingStock = async (
+  listingId: string,
+  variantId: string | undefined,
+  delta: number,
+): Promise<void> => {
+  const floored = (current: unknown) => ({ $max: [0, { $add: [current, delta] }] });
+  await Listing.updateOne(
+    { _id: listingId },
+    [
+      {
+        $set: variantId
+          ? {
+              variants: {
+                $map: {
+                  input: "$variants",
+                  as: "v",
+                  in: {
+                    $cond: [
+                      { $eq: ["$$v.variantId", variantId] },
+                      { $mergeObjects: ["$$v", { stockCount: floored("$$v.stockCount") }] },
+                      "$$v",
+                    ],
+                  },
+                },
+              },
+              updatedAt: "$$NOW",
+            }
+          : { stockCount: floored({ $ifNull: ["$stockCount", 0] }), updatedAt: "$$NOW" },
+      },
+    ],
+    { updatePipeline: true },
+  );
+};
+
+/** Whether the catalogue still sells a product (an admin may have retired it). */
+const isProductOnSale = async (productRef: string, db?: Db): Promise<boolean> =>
+  (await Product.exists({ _id: productRef, isActive: true }).session(db ?? null)) !== null;
+
+/**
+ * Takes `quantity` off the shop's shelf, only if that many are there and both
+ * the listing and the product are still on sale. The check and the decrement
+ * are one atomic update, so two buyers can never both take the last one.
+ * Returns false when it couldn't.
+ */
+export const takeListingStock = async (
+  { merchantId, productRef, variantId }: ListingSlot,
+  quantity: number,
+  db?: Db,
+): Promise<boolean> => {
+  if (!(await isProductOnSale(productRef, db))) return false;
+  const onSale = { merchantId, productRef, isActive: true };
+  const { modifiedCount } = variantId
+    ? await Listing.updateOne(
+        { ...onSale, variants: { $elemMatch: { variantId, stockCount: { $gte: quantity } } } },
+        { $inc: { "variants.$.stockCount": -quantity } },
+        { session: db },
+      )
+    : await Listing.updateOne(
+        { ...onSale, stockCount: { $gte: quantity } },
+        { $inc: { stockCount: -quantity } },
+        { session: db },
+      );
+  return modifiedCount === 1;
+};
+
+/**
+ * Puts `quantity` back on the shop's shelf, addressed the way an order item
+ * records it. A listing removed since then has no shelf to return to.
+ */
+export const returnListingStock = async (
+  item: { merchantId: string; productId: string; variantId: string | null; quantity: number },
+  db?: Db,
+): Promise<void> => {
+  const product = await Product.findOne({ productId: item.productId }, { _id: 1 }, { session: db }).lean<{
+    _id: string;
+  }>();
+  if (!product) return;
+  const listing = { merchantId: item.merchantId, productRef: product._id };
+  if (item.variantId) {
+    await Listing.updateOne(
+      { ...listing, "variants.variantId": item.variantId },
+      { $inc: { "variants.$.stockCount": item.quantity } },
+      { session: db },
+    );
+    return;
+  }
+  await Listing.updateOne(
+    { ...listing, stockCount: { $ne: null } },
+    { $inc: { stockCount: item.quantity } },
+    { session: db },
+  );
+};
 
 /**
  * A merchant's side of the catalogue: browse what it holds, pick products to
@@ -106,7 +333,7 @@ export const toListingDto = (listing: ListingWithProduct): ListingDto => {
  * vendor has no medicines, a restaurant has no shelves.
  */
 export const assertMayList = async (merchantId: string, category: string): Promise<void> => {
-  const types = knownMerchantTypes(await merchantModel.findBusinessTypes(merchantId));
+  const types = knownMerchantTypes(await findBusinessTypes(merchantId));
   if (canListCategory(types, category)) return;
 
   const allowed = allowedCategories(types);
@@ -191,12 +418,12 @@ export const browseCatalogue = async (
   query: ListProductsQuery,
 ): Promise<CataloguePage> => {
   const { page, limit, ...filter } = query;
-  const types = knownMerchantTypes(await merchantModel.findBusinessTypes(merchantId));
-  const { rows, total } = await productModel.findPage(
+  const types = knownMerchantTypes(await findBusinessTypes(merchantId));
+  const { rows, total } = await findProductPage(
     { ...filter, categoryIn: allowedCategories(types) },
     { page, limit },
   );
-  const listed = await listingModel.findListedProductRefs(
+  const listed = await findListedProductRefs(
     merchantId,
     rows.map((p) => p.id),
   );
@@ -208,10 +435,10 @@ export const browseCatalogue = async (
 
 /** Everything this shop sells, on or off, with its own price and stock. */
 export const listMyStock = async (merchantId: string): Promise<ListingDto[]> =>
-  (await listingModel.findForMerchant(merchantId)).map(toListingDto);
+  (await findMerchantListings(merchantId)).map(toListingDto);
 
 const findMine = async (merchantId: string, productId: string): Promise<ListingWithProduct> => {
-  const listing = await listingModel.findOne(merchantId, productId);
+  const listing = await findMerchantListing(merchantId, productId);
   if (!listing) throw ErrorResponse.notFound("You don't sell this product");
   return listing;
 };
@@ -224,17 +451,17 @@ export const selectProduct = async (
   productId: string,
   input: SelectListingInput,
 ): Promise<ListingDto> => {
-  const product = await productModel.findActive(productId);
+  const product = await findActiveProduct(productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
   await assertMayList(merchantId, product.category);
   const { offer, sizes } = toOfferColumns(product, input, "create");
 
-  if (await listingModel.findOne(merchantId, productId)) {
+  if (await findMerchantListing(merchantId, productId)) {
     throw ErrorResponse.conflict("You already sell this product. Change it with PATCH.");
   }
   // A select racing this one past the check fails on the unique key, which
   // errorMiddleware answers as 409 too.
-  const listing = await listingModel.create(merchantId, product.id, offer, sizes);
+  const listing = await createListing(merchantId, product.id, offer, sizes);
   logger.info(`Merchant ${merchantId} listed ${productId}`);
   return toListingDto(listing);
 };
@@ -249,7 +476,7 @@ export const updateMyListing = async (
   const { isActive, ...offerInput } = input;
   const { offer, sizes } = toOfferColumns(listing.product, offerInput, "update");
 
-  const updated = await listingModel.update(
+  const updated = await updateListing(
     listing.id,
     { ...offer, ...(isActive !== undefined ? { isActive } : {}) },
     sizes,
@@ -278,7 +505,7 @@ export const adjustMyStock = async (
     );
   }
 
-  await listingModel.adjustStock(listing.id, variantId, delta);
+  await adjustListingStock(listing.id, variantId, delta);
   return toListingDto(await findMine(merchantId, productId));
 };
 
@@ -288,7 +515,7 @@ export const removeMyListing = async (
   productId: string,
 ): Promise<{ id: string; listed: false }> => {
   const listing = await findMine(merchantId, productId);
-  await listingModel.remove(listing.id);
+  await removeListing(listing.id);
   logger.info(`Merchant ${merchantId} stopped selling ${productId}`);
   return { id: productId, listed: false };
 };

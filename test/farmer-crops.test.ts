@@ -5,24 +5,25 @@ import { after, afterEach, before, beforeEach, describe, it, mock } from "node:t
 
 import type { DecodedIdToken } from "firebase-admin/auth";
 
-import prisma from "../src/config/prisma";
+import Farmer from "../src/models/Farmer";
+import FarmerCrop from "../src/models/FarmerCrop";
 import * as firebase from "../src/services/firebase.service";
 import { ROLES } from "../src/types/auth.types";
 import { generateToken } from "../src/utils/jwt";
 import { hashPassword } from "../src/utils/password";
 import { Api, startApp } from "./helpers/app";
-import { migrate, resetDatabase } from "./helpers/db";
+import { connect, disconnect, resetDatabase } from "./helpers/db";
 
 let api: Api;
 
 before(async () => {
-  migrate();
+  await connect();
   api = await startApp();
 });
 
 after(async () => {
   await api.close();
-  await prisma.$disconnect();
+  await disconnect();
 });
 
 beforeEach(resetDatabase);
@@ -32,28 +33,24 @@ const DAY = 86_400_000;
 
 /** A farmer with one rice crop, and a session token for them. */
 const farmerWithCrop = async (fields: { email?: string; password?: string; firebaseUid?: string; provider?: string }) => {
-  const farmer = await prisma.farmer.create({
-    data: {
-      name: "Asha Bora",
-      phoneNumber: `9${Math.floor(Math.random() * 1e9).toString().padStart(9, "0")}`,
-      email: fields.email,
-      password: fields.password ? await hashPassword(fields.password) : undefined,
-      firebaseUid: fields.firebaseUid,
-      provider: fields.provider,
-    },
+  const farmer = await Farmer.create({
+    name: "Asha Bora",
+    phoneNumber: `9${Math.floor(Math.random() * 1e9).toString().padStart(9, "0")}`,
+    email: fields.email,
+    password: fields.password ? await hashPassword(fields.password) : undefined,
+    firebaseUid: fields.firebaseUid,
+    provider: fields.provider,
   });
-  const crop = await prisma.farmerCrop.create({
-    data: {
-      farmerId: farmer.id,
-      crop: "rice",
-      plantedOn: new Date(Date.now() - 10 * DAY),
-      expectedHarvestOn: new Date(Date.now() + 110 * DAY),
-    },
+  const crop = await FarmerCrop.create({
+    farmerId: farmer.id,
+    crop: "rice",
+    plantedOn: new Date(Date.now() - 10 * DAY),
+    expectedHarvestOn: new Date(Date.now() + 110 * DAY),
   });
   return { farmer, crop, token: generateToken({ id: farmer.id, role: ROLES.FARMER }) };
 };
 
-const cropCount = (id: string) => prisma.farmerCrop.count({ where: { id } });
+const cropCount = (id: string) => FarmerCrop.countDocuments({ _id: id });
 
 /** What Firebase Admin would decode from a phone-OTP sign-in `ageSeconds` ago. */
 const phoneSignIn = (uid: string, ageSeconds: number): DecodedIdToken => {

@@ -1,4 +1,6 @@
-import type { Address, Customer } from "../generated/prisma/client";
+import Address, { type IAddress } from "../models/Address";
+import type { ICustomer } from "../models/Customer";
+import { Doc, toRow } from "../models/db";
 import { generateToken } from "../utils/jwt";
 import { ROLES } from "../types/auth.types";
 
@@ -11,10 +13,10 @@ export interface CustomerProfile {
   isActive: boolean;
 }
 
-/** Optional columns are NULL in Postgres; the wire shape omits them. */
+/** Optional fields are stored as null; the wire shape omits them. */
 const orUndefined = <T>(value: T | null): T | undefined => value ?? undefined;
 
-export const toCustomerProfile = (customer: Customer): CustomerProfile => ({
+export const toCustomerProfile = (customer: ICustomer): CustomerProfile => ({
   id: customer.id,
   phoneNumber: customer.phoneNumber,
   name: orUndefined(customer.name),
@@ -32,7 +34,7 @@ export interface AddressDto {
   pincode: string;
 }
 
-export const toAddressDto = (address: Address): AddressDto => ({
+export const toAddressDto = (address: IAddress): AddressDto => ({
   id: address.id,
   label: address.label,
   line1: address.line1,
@@ -41,5 +43,14 @@ export const toAddressDto = (address: Address): AddressDto => ({
   pincode: address.pincode,
 });
 
-export const signCustomerToken = (customer: Customer): string =>
+/** One of this customer's saved addresses. Someone else's is simply not found. */
+export const findCustomerAddress = async (
+  customerId: string,
+  addressId: string,
+): Promise<IAddress | null> => {
+  const doc = await Address.findOne({ _id: addressId, customerId }).lean<Doc<IAddress>>();
+  return doc && toRow(doc);
+};
+
+export const signCustomerToken = (customer: ICustomer): string =>
   generateToken({ id: customer.id, role: ROLES.CUSTOMER });

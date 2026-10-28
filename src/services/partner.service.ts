@@ -1,4 +1,9 @@
-import prisma from "../config/prisma";
+import type { Model, QueryFilter } from "mongoose";
+
+import { Doc, toRow } from "../models/db";
+import Driver from "../models/Driver";
+import Farmer from "../models/Farmer";
+import Merchant from "../models/Merchant";
 import { ERROR_CODES, ErrorCode } from "../utils/errorResponse";
 import { generateToken } from "../utils/jwt";
 import { matchPassword } from "../utils/password";
@@ -19,8 +24,8 @@ export interface PartnerDocument {
 }
 
 /**
- * The columns Merchant and Driver share. Both tables repeat them, so the
- * controller can be written once against this shape.
+ * The fields merchants, drivers and farmers share. Each collection repeats
+ * them, so the controller can be written once against this shape.
  */
 export interface PartnerRow {
   id: string;
@@ -28,7 +33,7 @@ export interface PartnerRow {
   /** Null only for a farmer who signed up with a phone OTP. */
   email: string | null;
   phoneNumber: string | null;
-  /** Hidden unless asked for with `omit: { password: false }`. */
+  /** Left out unless the read asks for it (`withPassword`). */
   password?: string | null;
   provider: string;
   firebaseUid: string | null;
@@ -47,9 +52,9 @@ export interface PartnerRow {
 }
 
 /**
- * The slice of a Prisma delegate the partner controller uses. Merchant and
- * Driver delegates have different generated types, so a lookup table over
- * them does not reconcile; describing just these calls keeps one controller.
+ * What the partner controller needs from a partner collection. Merchants,
+ * drivers and farmers are separate models with different types, so this
+ * describes just these calls, and one controller serves all three.
  */
 export interface PartnerRepo {
   findById(id: string, withPassword?: boolean): Promise<PartnerRow | null>;
@@ -58,47 +63,54 @@ export interface PartnerRepo {
   /** Only accounts created by phone OTP, whose number was proved rather than typed. */
   findByVerifiedPhone(phoneNumber: string): Promise<PartnerRow | null>;
   create(data: Record<string, unknown>): Promise<PartnerRow>;
+  /** The partner as changed. A partner deleted meanwhile is a 404. */
   update(id: string, data: Record<string, unknown>): Promise<PartnerRow>;
   list(status?: string): Promise<PartnerRow[]>;
 }
 
-interface PartnerDelegate {
-  findUnique(args: Record<string, unknown>): Promise<PartnerRow | null>;
-  findFirst(args: Record<string, unknown>): Promise<PartnerRow | null>;
-  findMany(args: Record<string, unknown>): Promise<PartnerRow[]>;
-  create(args: Record<string, unknown>): Promise<PartnerRow>;
-  update(args: Record<string, unknown>): Promise<PartnerRow>;
-}
+/** The fields the three partner collections share, as one model type. */
+type PartnerModel = Model<Doc<PartnerRow>>;
 
-const repoFor = (delegate: PartnerDelegate): PartnerRepo => ({
-  findById: (id, withPassword = false) =>
-    delegate.findUnique({
-      where: { id },
-      ...(withPassword ? { omit: { password: false } } : {}),
-    }),
-  findByEmail: (email, withPassword = false) =>
-    delegate.findUnique({
-      where: { email },
-      ...(withPassword ? { omit: { password: false } } : {}),
-    }),
-  findByFirebaseUid: (firebaseUid) =>
-    delegate.findUnique({ where: { firebaseUid } }),
-  findByVerifiedPhone: (phoneNumber) =>
-    delegate.findFirst({ where: { phoneNumber, provider: "phone" } }),
-  create: (data) => delegate.create({ data }),
-  update: (id, data) => delegate.update({ where: { id }, data }),
-  list: (status) =>
-    delegate.findMany({
-      where: status ? { profileStatus: status } : {},
-      orderBy: { createdAt: "desc" },
-    }),
-});
+const repoFor = (partners: PartnerModel): PartnerRepo => {
+  const findOne = async (filter: QueryFilter<Doc<PartnerRow>>, withPassword = false) => {
+    const query = partners.findOne(filter);
+    // The password hash is left out of every read unless asked for.
+    if (withPassword) query.select("+password");
+    const doc = await query.lean<Doc<PartnerRow>>();
+    return doc && toRow(doc);
+  };
 
-export const merchantRepo = repoFor(
-  prisma.merchant as unknown as PartnerDelegate,
-);
-export const driverRepo = repoFor(prisma.driver as unknown as PartnerDelegate);
-export const farmerRepo = repoFor(prisma.farmer as unknown as PartnerDelegate);
+  return {
+    findById: (id, withPassword) => findOne({ _id: id }, withPassword),
+    findByEmail: (email, withPassword) => findOne({ email }, withPassword),
+    findByFirebaseUid: (firebaseUid) => findOne({ firebaseUid }),
+    findByVerifiedPhone: (phoneNumber) => findOne({ phoneNumber, provider: "phone" }),
+    create: async (data) => {
+      const doc = await partners.create(data);
+      // A create hands back every field, the hash included; drop it here too.
+      const { password: _hash, ...partner } = toRow(doc.toObject<Doc<PartnerRow>>());
+      return partner;
+    },
+    update: async (id, data) =>
+      toRow(
+        await partners
+          .findOneAndUpdate({ _id: id }, { $set: data }, { returnDocument: "after" })
+          .orFail()
+          .lean<Doc<PartnerRow>>(),
+      ),
+    list: async (status) =>
+      (
+        await partners
+          .find(status ? { profileStatus: status } : {})
+          .sort({ createdAt: -1, _id: 1 })
+          .lean<Doc<PartnerRow>[]>()
+      ).map(toRow),
+  };
+};
+
+export const merchantRepo = repoFor(Merchant as unknown as PartnerModel);
+export const driverRepo = repoFor(Driver as unknown as PartnerModel);
+export const farmerRepo = repoFor(Farmer as unknown as PartnerModel);
 
 export interface PartnerProfile {
   id: string;

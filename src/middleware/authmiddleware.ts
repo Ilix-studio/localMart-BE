@@ -1,7 +1,11 @@
 import { NextFunction, Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
+import Admin from "../models/Admin";
+import Customer from "../models/Customer";
+import Driver from "../models/Driver";
+import Farmer from "../models/Farmer";
+import Merchant from "../models/Merchant";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { extractBearerToken, verifyToken } from "../utils/jwt";
 import {
@@ -12,21 +16,15 @@ import {
   Role,
 } from "../types/auth.types";
 
+type ActiveFlag = { isActive: boolean };
+
 /** Where to look a principal up, by the role stamped in its token. */
-const FIND_ACTIVE_FLAG: Record<
-  Role,
-  (id: string) => Promise<{ isActive: boolean } | null>
-> = {
-  [ROLES.ADMIN]: (id) =>
-    prisma.admin.findUnique({ where: { id }, select: { isActive: true } }),
-  [ROLES.CUSTOMER]: (id) =>
-    prisma.customer.findUnique({ where: { id }, select: { isActive: true } }),
-  [ROLES.MERCHANT]: (id) =>
-    prisma.merchant.findUnique({ where: { id }, select: { isActive: true } }),
-  [ROLES.DRIVER]: (id) =>
-    prisma.driver.findUnique({ where: { id }, select: { isActive: true } }),
-  [ROLES.FARMER]: (id) =>
-    prisma.farmer.findUnique({ where: { id }, select: { isActive: true } }),
+const FIND_ACTIVE_FLAG: Record<Role, (id: string) => Promise<ActiveFlag | null>> = {
+  [ROLES.ADMIN]: (id) => Admin.findOne({ _id: id }, { isActive: 1 }).lean<ActiveFlag>(),
+  [ROLES.CUSTOMER]: (id) => Customer.findOne({ _id: id }, { isActive: 1 }).lean<ActiveFlag>(),
+  [ROLES.MERCHANT]: (id) => Merchant.findOne({ _id: id }, { isActive: 1 }).lean<ActiveFlag>(),
+  [ROLES.DRIVER]: (id) => Driver.findOne({ _id: id }, { isActive: 1 }).lean<ActiveFlag>(),
+  [ROLES.FARMER]: (id) => Farmer.findOne({ _id: id }, { isActive: 1 }).lean<ActiveFlag>(),
 };
 
 /**
@@ -112,15 +110,14 @@ export const requireApprovedProfile = asyncHandler(
       throw ErrorResponse.unauthorized();
     }
 
-    // Queried per branch rather than through a shared variable: the two
-    // delegates' query types don't unify, and only partners have a status.
-    const select = { profileStatus: true } as const;
-    const where = { id: req.auth.id };
+    // Only merchants and drivers have a status that holds them here.
+    type Status = { profileStatus: string };
+    const where = { _id: req.auth.id };
     const partner =
       req.auth.role === ROLES.MERCHANT
-        ? await prisma.merchant.findUnique({ where, select })
+        ? await Merchant.findOne(where, { profileStatus: 1 }).lean<Status>()
         : req.auth.role === ROLES.DRIVER
-          ? await prisma.driver.findUnique({ where, select })
+          ? await Driver.findOne(where, { profileStatus: 1 }).lean<Status>()
           : null;
 
     if (req.auth.role !== ROLES.MERCHANT && req.auth.role !== ROLES.DRIVER) {

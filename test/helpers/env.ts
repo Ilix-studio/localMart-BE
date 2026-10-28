@@ -1,13 +1,13 @@
 /**
  * Points the app at a disposable database and fixes the secrets the tests
- * sign with. Every test file imports this first, before anything loads
- * Prisma, so the real `.env` can never aim a test at a real database.
+ * sign with. Every test file imports this first, before anything reads the
+ * database settings, so the real `.env` can never aim a test at a real database.
  */
-const url = process.env.DATABASE_URL_TEST;
+const url = process.env.MONGODB_URI_TEST;
 if (!url) {
   throw new Error(
-    "Set DATABASE_URL_TEST to a disposable Postgres database (its name must contain 'test'). " +
-      "It is migrated and emptied by the tests.",
+    "Set MONGODB_URI_TEST to a disposable MongoDB database (its name must contain 'test'), " +
+      "e.g. mongodb://127.0.0.1:27017/localmart_test?directConnection=true. It is emptied by the tests.",
   );
 }
 if (!/test/i.test(new URL(url).pathname)) {
@@ -16,7 +16,7 @@ if (!/test/i.test(new URL(url).pathname)) {
 
 process.env.NODE_ENV = "test";
 process.env.DB_TARGET = "local";
-process.env.DATABASE_URL_LOCAL = url;
+process.env.MONGODB_URI_LOCAL = url;
 process.env.JWT_SECRET = "test-only-jwt-secret-not-used-anywhere-else";
 process.env.WMS_SYNC_KEY = "wms-test-key-0123456789abcdef0123456789";
 process.env.RAZOR_PAYMENTS_KEY_ID = "rzp_test_unit";

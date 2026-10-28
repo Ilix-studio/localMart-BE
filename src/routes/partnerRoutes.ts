@@ -1,13 +1,6 @@
 import express, { Router } from "express";
 
-import { Request, Response } from "express";
-import asyncHandler from "express-async-handler";
-
-import { cloudinaryConfigured } from "../config/cloudinaryConfig";
-import { uploadBuffer } from "../config/helperUpload";
 import { documentUpload } from "../config/multerConfig";
-import { AuthedRequest } from "../types/auth.types";
-import { ERROR_CODES } from "../utils/errorResponse";
 import { createPartnerController } from "../controllers/partner.controller";
 import {
   authorize,
@@ -55,31 +48,7 @@ export const createPartnerRouter = (
     protect,
     authorize(role),
     documentUpload.single("file"),
-    asyncHandler(async (req: Request, res: Response) => {
-      const file = (req as Request & { file?: Express.Multer.File }).file;
-      if (!file) {
-        res.status(400).json({
-          success: false,
-          message: "Attach a JPG, PNG, WebP or PDF file under 5 MB",
-          code: ERROR_CODES.VALIDATION_FAILED,
-        });
-        return;
-      }
-      if (!cloudinaryConfigured()) {
-        res.status(503).json({
-          success: false,
-          message: "Document upload is not available right now",
-          code: ERROR_CODES.INTERNAL,
-        });
-        return;
-      }
-      const owner = (req as AuthedRequest).auth?.id;
-      const url = await uploadBuffer(
-        file.buffer,
-        `local-mart/${role.toLowerCase()}-documents/${owner}`,
-      );
-      res.status(201).json({ success: true, data: { url } });
-    }),
+    controller.uploadDocument,
   );
 
   // Admin review queue

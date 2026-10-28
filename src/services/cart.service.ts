@@ -1,9 +1,9 @@
-import type { ProductVariant } from "../generated/prisma/client";
-import * as cartModel from "../models/cart.model";
-import type { CartLine } from "../models/cart.model";
-import * as orderModel from "../models/order.model";
-import * as productModel from "../models/product.model";
-import type { ProductWithVariants } from "../models/product.model";
+import { randomUUID } from "node:crypto";
+
+import Cart from "../models/Cart";
+import CartItem, { type ICartItem } from "../models/CartItem";
+import { Db, Doc, toRow } from "../models/db";
+import Product, { type IProduct, type ProductVariant } from "../models/Product";
 import { MAX_CART_LINES, MAX_LINE_QUANTITY } from "../types/cart.types";
 import ErrorResponse from "../utils/errorResponse";
 import { toPaise, toRupees } from "../utils/money";
@@ -16,6 +16,137 @@ import {
   offersOf,
   termsFor,
 } from "./offer.service";
+import { findHeldItems } from "./order.service";
+import { ProductWithVariants, findActiveProduct, withOffers } from "./product.service";
+
+// ---- Queries ----
+
+/*
+ * One cart per customer, one line per product, size and seller. A
+ * fixed-pack product's line has `variantId` "", and a line bought from Local
+ * Mart's own stock has `sellerId` "" (neither null), so the unique key holds
+ * for them too.
+ */
+
+/** A line with its live product. */
+export type CartLine = ICartItem & { product: ProductWithVariants };
+
+/** A line's identity: which cart, product (`_id`), size and seller. */
+interface LineKey {
+  cartId: string;
+  productRef: string;
+  variantId: string;
+  sellerId: string;
+}
+
+/** The id of this customer's cart; null if they have none yet. */
+const cartIdOf = async (customerId: string, db?: Db): Promise<string | null> =>
+  (await Cart.findOne({ customerId }, { _id: 1 }, { session: db }).lean<{ _id: string }>())?._id ??
+  null;
+
+/** Attaches each line's live product. A line whose product is gone is dropped. */
+const withProducts = async (items: ICartItem[]): Promise<CartLine[]> => {
+  if (items.length === 0) return [];
+  const docs = await Product.find({
+    _id: { $in: [...new Set(items.map((i) => i.productRef))] },
+  }).lean<Doc<IProduct>[]>();
+  const products = new Map((await withOffers(docs.map(toRow))).map((p) => [p.id, p]));
+  return items.flatMap((item) => {
+    const product = products.get(item.productRef);
+    return product ? [{ ...item, product }] : [];
+  });
+};
+
+/** The customer's lines in the order they were added, each with its live product. */
+const findLines = async (customerId: string): Promise<CartLine[]> => {
+  const cartId = await cartIdOf(customerId);
+  if (!cartId) return [];
+  const items = await CartItem.find({ cartId }).sort({ createdAt: 1, _id: 1 }).lean<Doc<ICartItem>[]>();
+  return withProducts(items.map(toRow));
+};
+
+/** The customer's cart, made on first use, and how many lines it has. */
+const ensureCart = async (customerId: string): Promise<{ id: string; lineCount: number }> => {
+  const cart = await Cart.findOneAndUpdate(
+    { customerId },
+    { $setOnInsert: { _id: randomUUID() } },
+    { upsert: true, returnDocument: "after", projection: { _id: 1 } },
+  ).lean<{ _id: string }>();
+  if (!cart) throw new Error(`Cart for customer ${customerId} was not made`);
+  return { id: cart._id, lineCount: await CartItem.countDocuments({ cartId: cart._id }) };
+};
+
+/** How many of this product and size are in the cart; undefined if none. */
+const findLineQuantity = async (key: LineKey): Promise<number | undefined> =>
+  (await CartItem.findOne(key, { quantity: 1 }).lean<{ quantity: number }>())?.quantity;
+
+/**
+ * Adds to the line, or starts it. One upsert with $inc, so two quick taps
+ * both count, and the unique key keeps it to one line.
+ */
+const addToLine = async (key: LineKey, quantity: number): Promise<void> => {
+  await CartItem.updateOne(
+    key,
+    { $inc: { quantity }, $setOnInsert: { _id: randomUUID() } },
+    { upsert: true },
+  );
+};
+
+/**
+ * A line in this customer's cart. Scoped by the customer, so a line id from
+ * someone else's cart is simply not found.
+ */
+const findCustomerLine = async (customerId: string, itemId: string): Promise<CartLine | null> => {
+  const cartId = await cartIdOf(customerId);
+  if (!cartId) return null;
+  const item = await CartItem.findOne({ _id: itemId, cartId }).lean<Doc<ICartItem>>();
+  return item ? ((await withProducts([toRow(item)]))[0] ?? null) : null;
+};
+
+const setLineQuantity = async (itemId: string, quantity: number): Promise<void> => {
+  await CartItem.updateOne({ _id: itemId }, { $set: { quantity } });
+};
+
+/** Removes a line from this customer's cart. False if it wasn't there. */
+const removeCustomerLine = async (customerId: string, itemId: string): Promise<boolean> => {
+  const cartId = await cartIdOf(customerId);
+  if (!cartId) return false;
+  return (await CartItem.deleteOne({ _id: itemId, cartId })).deletedCount > 0;
+};
+
+const clearLines = async (customerId: string): Promise<void> => {
+  const cartId = await cartIdOf(customerId);
+  if (cartId) await CartItem.deleteMany({ cartId });
+};
+
+/** Drops the lines for what was just bought, addressed as order items record them. */
+export const removeBoughtLines = async (
+  customerId: string,
+  bought: { productId: string; variantId: string | null; merchantId: string | null }[],
+  db?: Db,
+): Promise<void> => {
+  if (bought.length === 0) return;
+  const cartId = await cartIdOf(customerId, db);
+  if (!cartId) return;
+
+  const products = await Product.find(
+    { productId: { $in: [...new Set(bought.map((i) => i.productId))] } },
+    { productId: 1 },
+    { session: db },
+  ).lean<{ _id: string; productId: string }[]>();
+  const refOf = new Map(products.map((p) => [p.productId, p._id]));
+
+  const lines = bought.flatMap((i) => {
+    const productRef = refOf.get(i.productId);
+    return productRef
+      ? [{ productRef, variantId: i.variantId ?? "", sellerId: i.merchantId ?? "" }]
+      : [];
+  });
+  if (lines.length === 0) return;
+  await CartItem.deleteMany({ cartId, $or: lines }, { session: db });
+};
+
+// ---- The cart ----
 
 /** A cart line priced and checked against the product and seller as they are right now. */
 export interface PricedLine {
@@ -170,7 +301,7 @@ const holdKey = (productId: string, variantId: string | null, sellerKey: string 
 
 /** What this customer's open (unpaid) checkout is holding, per product, size and seller. */
 const ownHolds = async (customerId: string): Promise<Map<string, number>> => {
-  const items = await orderModel.findHeldItems(customerId);
+  const items = await findHeldItems(customerId);
 
   const held = new Map<string, number>();
   for (const i of items) {
@@ -183,7 +314,7 @@ const ownHolds = async (customerId: string): Promise<Map<string, number>> => {
 /** The customer's cart lines, priced live. Empty if they have no cart yet. */
 export const loadPricedCart = async (customerId: string): Promise<PricedLine[]> => {
   const [lines, held] = await Promise.all([
-    cartModel.findLines(customerId),
+    findLines(customerId),
     ownHolds(customerId),
   ]);
   return lines.map((line) =>
@@ -236,7 +367,7 @@ export const addItem = async (
   customerId: string,
   input: AddCartItemInput,
 ): Promise<CartDto> => {
-  const product = await productModel.findActive(input.productId);
+  const product = await findActiveProduct(input.productId);
   if (!product) throw ErrorResponse.notFound("Product not found");
 
   const unsellable = unsellableReason(product);
@@ -247,7 +378,7 @@ export const addItem = async (
   if (problem) throw ErrorResponse.validation(problem);
 
   const [cart, held] = await Promise.all([
-    cartModel.ensureCart(customerId),
+    ensureCart(customerId),
     ownHolds(customerId),
   ]);
   const heldFor = (o: Offer) => held.get(holdKey(product.productId, variantId, o.sellerKey)) ?? 0;
@@ -266,7 +397,7 @@ export const addItem = async (
   }
 
   const key = { cartId: cart.id, productRef: product.id, variantId, sellerId: offer.sellerKey };
-  const existing = await cartModel.findLineQuantity(key);
+  const existing = await findLineQuantity(key);
 
   const quantity = (existing ?? 0) + input.quantity;
   if (quantity > MAX_LINE_QUANTITY) {
@@ -277,7 +408,7 @@ export const addItem = async (
   }
   assertInStock(product.name, quantity, terms.stockCount + heldFor(offer));
 
-  await cartModel.addToLine(key, input.quantity);
+  await addToLine(key, input.quantity);
 
   return getCart(customerId);
 };
@@ -287,7 +418,7 @@ export const addItem = async (
  * line id from someone else's cart is simply not found.
  */
 const findOwnLine = async (customerId: string, itemId: string): Promise<CartLine> => {
-  const line = await cartModel.findCustomerLine(customerId, itemId);
+  const line = await findCustomerLine(customerId, itemId);
   if (!line) throw ErrorResponse.notFound("That item is not in your cart");
   return line;
 };
@@ -307,18 +438,18 @@ export const setItemQuantity = async (
   );
   assertInStock(priced.name, quantity, priced.inStock);
 
-  await cartModel.setLineQuantity(line.id, quantity);
+  await setLineQuantity(line.id, quantity);
   return getCart(customerId);
 };
 
 export const removeItem = async (customerId: string, itemId: string): Promise<CartDto> => {
-  if (!(await cartModel.removeCustomerLine(customerId, itemId))) {
+  if (!(await removeCustomerLine(customerId, itemId))) {
     throw ErrorResponse.notFound("That item is not in your cart");
   }
   return getCart(customerId);
 };
 
 export const clearCart = async (customerId: string): Promise<CartDto> => {
-  await cartModel.clearLines(customerId);
+  await clearLines(customerId);
   return toCartDto([]);
 };

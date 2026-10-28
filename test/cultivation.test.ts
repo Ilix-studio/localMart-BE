@@ -3,22 +3,23 @@ import "./helpers/env";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 
-import prisma from "../src/config/prisma";
+import Farmer from "../src/models/Farmer";
+import FarmerCrop from "../src/models/FarmerCrop";
 import { ROLES } from "../src/types/auth.types";
 import { generateToken } from "../src/utils/jwt";
 import { Api, startApp } from "./helpers/app";
-import { makeAdmin, makeMerchant, migrate, resetDatabase } from "./helpers/db";
+import { connect, disconnect, makeAdmin, makeMerchant, resetDatabase } from "./helpers/db";
 
 let api: Api;
 
 before(async () => {
-  migrate();
+  await connect();
   api = await startApp();
 });
 
 after(async () => {
   await api.close();
-  await prisma.$disconnect();
+  await disconnect();
 });
 
 beforeEach(resetDatabase);
@@ -28,26 +29,31 @@ const daysFromNow = (n: number) => new Date(Date.now() + n * DAY);
 
 /** Two farmers: one in Golaghat with three crops at different stages, one in Jorhat. */
 const seed = async () => {
-  const asha = await prisma.farmer.create({
-    data: { name: "Asha Bora", phoneNumber: "+919000000101", village: "Golaghat", state: "Assam", landUnit: "bigha" },
+  const asha = await Farmer.create({
+    name: "Asha Bora",
+    phoneNumber: "+919000000101",
+    village: "Golaghat",
+    state: "Assam",
+    landUnit: "bigha",
   });
-  const ravi = await prisma.farmer.create({
-    data: { name: "Ravi Das", phoneNumber: "+919000000102", village: "Jorhat", state: "Assam" },
+  const ravi = await Farmer.create({
+    name: "Ravi Das",
+    phoneNumber: "+919000000102",
+    village: "Jorhat",
+    state: "Assam",
   });
-  await prisma.farmerCrop.createMany({
-    data: [
-      { farmerId: asha.id, crop: "rice", area: 2, plantedOn: daysFromNow(-100), expectedHarvestOn: daysFromNow(20) },
-      { farmerId: asha.id, crop: "tomato", plantedOn: daysFromNow(-90), expectedHarvestOn: daysFromNow(-10) },
-      {
-        farmerId: asha.id,
-        crop: "potato",
-        plantedOn: daysFromNow(-120),
-        expectedHarvestOn: daysFromNow(-30),
-        harvestedOn: daysFromNow(-25),
-      },
-      { farmerId: ravi.id, crop: "rice", plantedOn: daysFromNow(-10), expectedHarvestOn: daysFromNow(110) },
-    ],
-  });
+  await FarmerCrop.insertMany([
+    { farmerId: asha.id, crop: "rice", area: 2, plantedOn: daysFromNow(-100), expectedHarvestOn: daysFromNow(20) },
+    { farmerId: asha.id, crop: "tomato", plantedOn: daysFromNow(-90), expectedHarvestOn: daysFromNow(-10) },
+    {
+      farmerId: asha.id,
+      crop: "potato",
+      plantedOn: daysFromNow(-120),
+      expectedHarvestOn: daysFromNow(-30),
+      harvestedOn: daysFromNow(-25),
+    },
+    { farmerId: ravi.id, crop: "rice", plantedOn: daysFromNow(-10), expectedHarvestOn: daysFromNow(110) },
+  ]);
   return { asha, ravi };
 };
 
@@ -112,8 +118,8 @@ describe("GET /api/farmers/crops (cultivation record)", () => {
 describe("GET /api/farmers (farmer list)", () => {
   it("carries each farmer's total land; merchants have none", async () => {
     const admin = await makeAdmin();
-    await prisma.farmer.create({ data: { name: "Asha Bora", phoneNumber: "+919000000201", landSize: 9, landUnit: "acre" } });
-    await prisma.farmer.create({ data: { name: "New Farmer", phoneNumber: "+919000000202" } });
+    await Farmer.create({ name: "Asha Bora", phoneNumber: "+919000000201", landSize: 9, landUnit: "acre" });
+    await Farmer.create({ name: "New Farmer", phoneNumber: "+919000000202" });
     await makeMerchant();
 
     const farmers = await api.call("GET", "/farmers", { token: admin.token });

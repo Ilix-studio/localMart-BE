@@ -17,6 +17,7 @@ import seedCatalogData from "./aPrivilege/catalogSeeder";
 import catalogRoutes from "./routes/Catalog/catalog";
 import productRoutes from "./routes/Catalog/products";
 import restaurantRoutes from "./routes/Catalog/restaurants";
+import bannerRoutes from "./routes/Banner/banners";
 import orderRoutes from "./routes/Order/orders";
 import cartRoutes from "./routes/Cart/cart";
 import paymentRoutes, { razorpayWebhookRouter } from "./routes/Payment/payments";
@@ -117,6 +118,8 @@ app.use("/api/farmers", apiLimiter, farmerRoutes);
 // must not be throttled on the login budget.
 app.use("/api/products", productRoutes);
 app.use("/api/restaurants", restaurantRoutes);
+// Home-screen banners: public reads like the catalogue, admin writes.
+app.use("/api/banners", bannerRoutes);
 
 // Orders carry a bearer token on every call, same budget as the actor routes.
 app.use("/api/orders", apiLimiter, orderRoutes);

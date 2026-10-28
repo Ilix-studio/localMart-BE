@@ -5,7 +5,6 @@ import { authOf } from "../middleware/authmiddleware";
 import * as cart from "../services/cart.service";
 import { checkout as placeCheckout } from "../services/checkout.service";
 import { AuthedRequest } from "../types/auth.types";
-import { sendSuccess } from "../utils/apiResponse";
 import { parseRequest } from "../utils/parseRequest";
 import {
   addCartItemSchema,
@@ -24,7 +23,7 @@ import { idempotencyHeaders } from "../validators/common.validator";
  * @access  Customer
  */
 export const getCart = asyncHandler(async (req: AuthedRequest, res: Response) => {
-  sendSuccess(res, await cart.getCart(authOf(req).id));
+  res.status(200).json({ success: true, data: await cart.getCart(authOf(req).id) });
 });
 
 /**
@@ -36,7 +35,7 @@ export const getCart = asyncHandler(async (req: AuthedRequest, res: Response) =>
 export const addCartItem = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { body } = parseRequest(req, { body: addCartItemSchema });
   const updated = await cart.addItem(authOf(req).id, body);
-  sendSuccess(res, updated, { message: "Added to cart" });
+  res.status(200).json({ success: true, message: "Added to cart", data: updated });
 });
 
 /**
@@ -51,7 +50,7 @@ export const updateCartItem = asyncHandler(async (req: AuthedRequest, res: Respo
     body: updateCartItemSchema,
   });
   const updated = await cart.setItemQuantity(authOf(req).id, params.itemId, body.quantity);
-  sendSuccess(res, updated);
+  res.status(200).json({ success: true, data: updated });
 });
 
 /**
@@ -62,7 +61,7 @@ export const updateCartItem = asyncHandler(async (req: AuthedRequest, res: Respo
 export const removeCartItem = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: cartItemParams });
   const updated = await cart.removeItem(authOf(req).id, params.itemId);
-  sendSuccess(res, updated, { message: "Removed from cart" });
+  res.status(200).json({ success: true, message: "Removed from cart", data: updated });
 });
 
 /**
@@ -71,7 +70,11 @@ export const removeCartItem = asyncHandler(async (req: AuthedRequest, res: Respo
  * @access  Customer
  */
 export const clearCart = asyncHandler(async (req: AuthedRequest, res: Response) => {
-  sendSuccess(res, await cart.clearCart(authOf(req).id), { message: "Cart emptied" });
+  res.status(200).json({
+    success: true,
+    message: "Cart emptied",
+    data: await cart.clearCart(authOf(req).id),
+  });
 });
 
 /**
@@ -94,8 +97,9 @@ export const checkout = asyncHandler(async (req: AuthedRequest, res: Response) =
     body,
     headers["idempotency-key"],
   );
-  sendSuccess(res, result, {
-    status: replayed ? 200 : 201,
+  res.status(replayed ? 200 : 201).json({
+    success: true,
     message: replayed ? "Checkout already started" : "Checkout started",
+    data: result,
   });
 });

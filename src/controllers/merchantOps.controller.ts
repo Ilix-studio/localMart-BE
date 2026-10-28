@@ -1,11 +1,12 @@
 import { Response } from "express";
 import asyncHandler from "express-async-handler";
 
-import prisma from "../config/prisma";
 import logger from "../utils/logger";
-import { ERROR_CODES } from "../utils/errorResponse";
-import { ORDER_INCLUDE } from "../models/order.model";
-import { toOrderDto } from "../services/order.service";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
+import { Doc } from "../models/db";
+import Merchant, { type IMerchant } from "../models/Merchant";
+import Order, { type IOrder } from "../models/Order";
+import { findOrdersWithDetails, findOrderWithDetails, toOrderDto } from "../services/order.service";
 import { AuthedRequest } from "../types/auth.types";
 import {
   MERCHANT_TRANSITIONS,
@@ -13,15 +14,6 @@ import {
   OrderStatus,
   UNPAID_STATUSES,
 } from "../types/order.types";
-
-const fail = (
-  res: Response,
-  status: number,
-  message: string,
-  code: string = ERROR_CODES.VALIDATION_FAILED,
-) => {
-  res.status(status).json({ success: false, message, code });
-};
 
 /**
  * @desc    This shop's orders, newest first
@@ -33,13 +25,11 @@ const fail = (
  */
 export const listShopOrders = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const orders = await prisma.order.findMany({
+    const orders = await findOrdersWithDetails(
       // A checkout reaches the shop only once it is paid.
-      where: { merchantId: String(req.auth?.id), status: { notIn: UNPAID_STATUSES } },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-      include: ORDER_INCLUDE,
-    });
+      { merchantId: String(req.auth?.id), status: { $nin: UNPAID_STATUSES } },
+      { limit: 100 },
+    );
 
     res.status(200).json({
       success: true,
@@ -63,36 +53,45 @@ export const updateShopOrderStatus = asyncHandler(
     const merchantId = String(req.auth?.id);
     const id = String(req.params.id);
 
-    const order = await prisma.order.findFirst({ where: { id, merchantId } });
+    const order = await Order.findOne({ _id: id, merchantId }, { number: 1, status: 1 }).lean<
+      Pick<Doc<IOrder>, "_id" | "number" | "status">
+    >();
     if (!order) {
-      fail(res, 404, "Order not found", ERROR_CODES.NOT_FOUND);
-      return;
+      throw ErrorResponse.notFound("Order not found");
     }
 
     const current = order.status as OrderStatus;
     if (!next || !MERCHANT_TRANSITIONS[current]?.includes(next)) {
-      fail(res, 409, `Cannot move an order from ${current} to ${next ?? "nothing"}`);
-      return;
+      throw new ErrorResponse(
+        `Cannot move an order from ${current} to ${next ?? "nothing"}`,
+        409,
+        ERROR_CODES.VALIDATION_FAILED,
+      );
     }
 
     // Guarded on the status we just read, so two taps (or two devices) can't
     // both apply the same move.
-    const moved = await prisma.order.updateMany({
-      where: { id, merchantId, status: current },
-      data: {
-        status: next,
-        ...(next === ORDER_STATUS.READY ? { readyAt: new Date() } : {}),
+    const moved = await Order.updateOne(
+      { _id: id, merchantId, status: current },
+      {
+        $set: {
+          status: next,
+          ...(next === ORDER_STATUS.READY ? { readyAt: new Date() } : {}),
+        },
       },
-    });
-    if (moved.count === 0) {
-      fail(res, 409, "This order was just updated. Refresh and try again.");
-      return;
+    );
+    if (moved.matchedCount === 0) {
+      throw new ErrorResponse(
+        "This order was just updated. Refresh and try again.",
+        409,
+        ERROR_CODES.VALIDATION_FAILED,
+      );
     }
 
-    const updated = await prisma.order.findUniqueOrThrow({
-      where: { id },
-      include: ORDER_INCLUDE,
-    });
+    const updated = await findOrderWithDetails({ _id: id });
+    if (!updated) {
+      throw ErrorResponse.notFound("Order not found");
+    }
     logger.info(`Order ${order.number}: ${current} -> ${next} (merchant ${merchantId})`);
 
     res.status(200).json({
@@ -109,12 +108,9 @@ export const updateShopOrderStatus = asyncHandler(
  * @access  Merchant
  */
 export const getShop = asyncHandler(async (req: AuthedRequest, res: Response) => {
-  const m = await prisma.merchant.findUnique({
-    where: { id: String(req.auth?.id) },
-  });
+  const m = await Merchant.findOne({ _id: String(req.auth?.id) }).lean<Doc<IMerchant>>();
   if (!m) {
-    fail(res, 404, "Merchant not found", ERROR_CODES.NOT_FOUND);
-    return;
+    throw ErrorResponse.notFound("Merchant not found");
   }
   res.status(200).json({
     success: true,
@@ -136,13 +132,15 @@ export const getShop = asyncHandler(async (req: AuthedRequest, res: Response) =>
 export const setShopOpen = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
     if (typeof req.body?.isOpen !== "boolean") {
-      fail(res, 400, "isOpen must be true or false");
-      return;
+      throw ErrorResponse.validation("isOpen must be true or false");
     }
-    const m = await prisma.merchant.update({
-      where: { id: String(req.auth?.id) },
-      data: { isOpen: req.body.isOpen },
-    });
+    const m = await Merchant.findOneAndUpdate(
+      { _id: String(req.auth?.id) },
+      { $set: { isOpen: req.body.isOpen } },
+      { returnDocument: "after", projection: { isOpen: 1 } },
+    )
+      .orFail()
+      .lean<{ isOpen: boolean }>();
     res.status(200).json({ success: true, data: { isOpen: m.isOpen } });
   },
 );

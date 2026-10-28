@@ -1,8 +1,7 @@
-import * as cartModel from "../models/cart.model";
-import { transaction } from "../models/db";
-import * as orderModel from "../models/order.model";
-import * as paymentModel from "../models/payment.model";
+import { Db, toRow, transaction } from "../models/db";
+import Payment from "../models/Payment";
 import { ORDER_STATUS } from "../types/order.types";
+import { PAYMENT_STATUS, PaymentStatus } from "../types/payment.types";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import logger from "../utils/logger";
 import { toRupees } from "../utils/money";
@@ -10,12 +9,63 @@ import {
   VerifyPaymentInput,
   webhookEventSchema,
 } from "../validators/payment.validator";
-import { CheckoutDto, loadCheckout } from "./checkout.service";
+import { removeBoughtLines } from "./cart.service";
+import { CheckoutDto, findCustomerPaymentRef, loadCheckout } from "./checkout.service";
 import { notifyAdmins, notifyNewOrder } from "./notification.service";
+import { findItemsOfPayment, findOrdersOfPayment, moveOrdersOfPayment } from "./order.service";
 import {
   isValidPaymentSignature,
   isValidWebhookSignature,
 } from "./razorpay.service";
+
+// ---- Payment queries ----
+
+const findPaymentByProviderOrderId = async (
+  providerOrderId: string,
+): Promise<{ id: string; customerId: string; amountPaise: number } | null> => {
+  const doc = await Payment.findOne(
+    { providerOrderId },
+    { customerId: 1, amountPaise: 1 },
+  ).lean<{ _id: string; customerId: string; amountPaise: number }>();
+  return doc && toRow(doc);
+};
+
+// Status moves, each true only for the writer that made it. Every move is a
+// guarded update (the filter holds `status: <from>`), so two writers racing on
+// one payment can't both win.
+
+/** created -> paid. */
+const markPaymentPaid = async (
+  paymentId: string,
+  providerPaymentId: string,
+  paidAt: Date,
+  db?: Db,
+): Promise<boolean> => {
+  const { matchedCount } = await Payment.updateOne(
+    { _id: paymentId, status: PAYMENT_STATUS.CREATED },
+    { $set: { status: PAYMENT_STATUS.PAID, providerPaymentId, paidAt, failureReason: null } },
+    { session: db },
+  );
+  return matchedCount === 1;
+};
+
+/** cancelled | expired -> refund_due. */
+const markPaymentRefundDue = async (
+  paymentId: string,
+  providerPaymentId: string,
+  paidAt: Date,
+  db?: Db,
+): Promise<boolean> => {
+  const lapsed: PaymentStatus[] = [PAYMENT_STATUS.CANCELLED, PAYMENT_STATUS.EXPIRED];
+  const { matchedCount } = await Payment.updateOne(
+    { _id: paymentId, status: { $in: lapsed } },
+    { $set: { status: PAYMENT_STATUS.REFUND_DUE, providerPaymentId, paidAt } },
+    { session: db },
+  );
+  return matchedCount === 1;
+};
+
+// ---- Payments ----
 
 type Outcome = "placed" | "refund_due" | "unchanged";
 
@@ -33,7 +83,7 @@ const confirmPayment = async (
   providerOrderId: string,
   providerPaymentId: string,
 ): Promise<void> => {
-  const payment = await paymentModel.findByProviderOrderId(providerOrderId);
+  const payment = await findPaymentByProviderOrderId(providerOrderId);
   if (!payment) {
     logger.warn(`Razorpay payment ${providerPaymentId} is for unknown order ${providerOrderId}`);
     return;
@@ -42,26 +92,26 @@ const confirmPayment = async (
   const outcome = await transaction(async (tx): Promise<Outcome> => {
     const paidAt = new Date();
 
-    if (await paymentModel.markPaid(payment.id, providerPaymentId, paidAt, tx)) {
-      await orderModel.moveOrdersOfPayment(
+    if (await markPaymentPaid(payment.id, providerPaymentId, paidAt, tx)) {
+      await moveOrdersOfPayment(
         payment.id,
         ORDER_STATUS.AWAITING_PAYMENT,
         ORDER_STATUS.PLACED,
         tx,
       );
-      const bought = await orderModel.findItemsOfPayment(payment.id, tx);
-      await cartModel.removeBoughtLines(payment.customerId, bought, tx);
+      const bought = await findItemsOfPayment(payment.id, tx);
+      await removeBoughtLines(payment.customerId, bought, tx);
       return "placed";
     }
 
-    return (await paymentModel.markRefundDue(payment.id, providerPaymentId, paidAt, tx))
+    return (await markPaymentRefundDue(payment.id, providerPaymentId, paidAt, tx))
       ? "refund_due"
       : "unchanged";
   });
 
   // Pushes go after the commit and never fail the payment.
   if (outcome === "placed") {
-    const orders = await orderModel.findOrdersOfPayment(payment.id);
+    const orders = await findOrdersOfPayment(payment.id);
     for (const order of orders) void notifyNewOrder(order);
     logger.info(`Payment ${payment.id} paid (${providerPaymentId}): ${orders.length} order(s) placed`);
   }
@@ -90,7 +140,7 @@ export const verifyPayment = async (
   paymentId: string,
   input: VerifyPaymentInput,
 ): Promise<CheckoutDto> => {
-  const payment = await paymentModel.findRefForCustomer(customerId, paymentId);
+  const payment = await findCustomerPaymentRef(customerId, paymentId);
   if (!payment) throw ErrorResponse.notFound("Payment not found");
 
   const genuine =
@@ -112,12 +162,18 @@ export const verifyPayment = async (
   return loadCheckout(customerId, paymentId);
 };
 
-/** Keeps the reason a payment attempt failed. The checkout stays open for a retry. */
+/**
+ * Keeps the reason a payment attempt failed, while the payment is still open.
+ * The checkout stays open for a retry.
+ */
 const recordPaymentFailure = async (
   providerOrderId: string,
   reason?: string | null,
 ): Promise<void> => {
-  await paymentModel.recordFailure(providerOrderId, (reason || "Payment failed").slice(0, 500));
+  await Payment.updateOne(
+    { providerOrderId, status: PAYMENT_STATUS.CREATED },
+    { $set: { failureReason: (reason || "Payment failed").slice(0, 500) } },
+  );
 };
 
 /**

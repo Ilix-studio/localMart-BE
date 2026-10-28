@@ -4,17 +4,23 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 
-import prisma from "../src/config/prisma";
+import CartItem from "../src/models/CartItem";
+import Listing from "../src/models/Listing";
+import Merchant from "../src/models/Merchant";
+import Order from "../src/models/Order";
+import Payment from "../src/models/Payment";
+import Product from "../src/models/Product";
 import { releaseExpiredCheckouts } from "../src/services/checkout.service";
 import * as notifications from "../src/services/notification.service";
 import * as razorpay from "../src/services/razorpay.service";
 import { Api, startApp } from "./helpers/app";
 import {
+  connect,
+  disconnect,
   makeCustomer,
   makeListing,
   makeMerchant,
   makeProduct,
-  migrate,
   resetDatabase,
 } from "./helpers/db";
 
@@ -22,13 +28,13 @@ let api: Api;
 let orderSeq = 0;
 
 before(async () => {
-  migrate();
+  await connect();
   api = await startApp();
 });
 
 after(async () => {
   await api.close();
-  await prisma.$disconnect();
+  await disconnect();
 });
 
 beforeEach(async () => {
@@ -46,10 +52,10 @@ const sign = (secret: string, payload: string) =>
   createHmac("sha256", secret).update(payload).digest("hex");
 
 const stockOf = async (productId: string) =>
-  (await prisma.product.findUniqueOrThrow({ where: { productId } })).stockCount;
+  (await Product.findOne({ productId }).orFail()).stockCount;
 
 const shopStockOf = async (merchantId: string) =>
-  (await prisma.listing.findFirstOrThrow({ where: { merchantId } })).stockCount;
+  (await Listing.findOne({ merchantId }).orFail()).stockCount;
 
 describe("cart", () => {
   it("refuses what can't be bought", async () => {
@@ -94,7 +100,7 @@ describe("cart", () => {
       body: { quantity: 3 },
     });
     assert.equal(r.status, 404);
-    const line = await prisma.cartItem.findUniqueOrThrow({ where: { id: lineId } });
+    const line = await CartItem.findById(lineId).orFail();
     assert.equal(line.quantity, 1);
   });
 
@@ -134,7 +140,7 @@ describe("cart", () => {
 
     const cleared = await api.call("DELETE", "/cart", { token: shopper.token });
     assert.equal(cleared.body.data.items.length, 0);
-    assert.equal(await prisma.cartItem.count(), 0);
+    assert.equal(await CartItem.countDocuments(), 0);
   });
 });
 
@@ -239,7 +245,7 @@ describe("checkout and payment", () => {
       headers: { "X-Razorpay-Signature": sign("razorpay-webhook-test-secret", event) },
     });
     assert.equal(signed.status, 200);
-    const payment = await prisma.payment.findUniqueOrThrow({ where: { id } });
+    const payment = await Payment.findById(id).orFail();
     assert.equal(payment.status, "paid");
   });
 
@@ -256,12 +262,11 @@ describe("checkout and payment", () => {
 
     assert.equal(second.status, 201);
     assert.equal(await stockOf("ghee"), 0);
-    const replaced = await prisma.payment.findUniqueOrThrow({
-      where: { id: first.body.data.payment.id },
-      include: { orders: true },
-    });
+    const replacedId = first.body.data.payment.id;
+    const replaced = await Payment.findById(replacedId).orFail();
     assert.equal(replaced.status, "cancelled");
-    assert.ok(replaced.orders.every((o) => o.status === "cancelled"));
+    const replacedOrders = await Order.find({ paymentId: replacedId });
+    assert.ok(replacedOrders.every((o) => o.status === "cancelled"));
   });
 
   it("a failed attempt keeps the checkout open and says why", async () => {
@@ -305,7 +310,7 @@ describe("checkout and payment", () => {
     // As the sweeper sees it once the 15-minute hold has passed.
     assert.equal(await releaseExpiredCheckouts(new Date(Date.now() + 16 * 60_000)), 1);
     assert.equal(await stockOf("ghee"), 2);
-    assert.equal((await prisma.payment.findUniqueOrThrow({ where: { id } })).status, "expired");
+    assert.equal((await Payment.findById(id).orFail()).status, "expired");
 
     const alerted = mock.method(
       notifications,
@@ -322,10 +327,11 @@ describe("checkout and payment", () => {
     });
 
     assert.equal(late.status, 200);
-    const payment = await prisma.payment.findUniqueOrThrow({ where: { id }, include: { orders: true } });
+    const payment = await Payment.findById(id).orFail();
     assert.equal(payment.status, "refund_due");
     assert.equal(payment.providerPaymentId, "pay_Late1");
-    assert.ok(payment.orders.every((o) => o.status === "cancelled"), "never placed");
+    const lateOrders = await Order.find({ paymentId: id });
+    assert.ok(lateOrders.every((o) => o.status === "cancelled"), "never placed");
     assert.equal(await stockOf("ghee"), 2, "stock not taken twice");
     assert.equal(alerted.mock.callCount(), 1);
     assert.equal(alerted.mock.calls[0].arguments[0].data.type, "payment.refund_due");
@@ -389,7 +395,7 @@ describe("buying from a shop", () => {
     });
     assert.equal(started.status, 201);
     assert.equal(started.body.data.payment.amount, 490);
-    const orders = await prisma.order.findMany({ where: { paymentId: started.body.data.payment.id } });
+    const orders = await Order.find({ paymentId: started.body.data.payment.id });
     assert.deepEqual(orders.map((o) => o.merchantId).sort(), [shop.id, null].sort());
     assert.equal(await shopStockOf(shop.id), 0);
     assert.equal(await stockOf("ghee"), 1);
@@ -423,7 +429,7 @@ describe("buying from a shop", () => {
     const cartLine = async () =>
       (await api.call("GET", "/cart", { token: shopper.token })).body.data;
 
-    await prisma.merchant.update({ where: { id: shop.id }, data: { isOpen: false } });
+    await Merchant.updateOne({ _id: shop.id }, { $set: { isOpen: false } });
     const closed = await cartLine();
     assert.equal(closed.canCheckout, false);
     assert.equal(closed.items[0].problem, "Daily Grocer is not taking orders right now");
@@ -434,8 +440,8 @@ describe("buying from a shop", () => {
     assert.equal(refused.status, 409);
     assert.equal(await shopStockOf(shop.id), 3, "nothing held");
 
-    await prisma.merchant.update({ where: { id: shop.id }, data: { isOpen: true } });
-    await prisma.listing.deleteMany({ where: { merchantId: shop.id } });
+    await Merchant.updateOne({ _id: shop.id }, { $set: { isOpen: true } });
+    await Listing.deleteMany({ merchantId: shop.id });
     const unlisted = await cartLine();
     assert.equal(unlisted.items[0].problem, "This shop no longer sells it");
     assert.equal(unlisted.items[0].seller.id, shop.id);

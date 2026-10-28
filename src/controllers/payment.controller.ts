@@ -6,7 +6,6 @@ import { authOf } from "../middleware/authmiddleware";
 import { cancelCheckout, loadCheckout } from "../services/checkout.service";
 import { handleRazorpayWebhook, verifyPayment as verify } from "../services/payment.service";
 import { AuthedRequest } from "../types/auth.types";
-import { sendSuccess } from "../utils/apiResponse";
 import { parseRequest } from "../utils/parseRequest";
 import {
   paymentParams,
@@ -21,7 +20,10 @@ import {
  */
 export const getPayment = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: paymentParams });
-  sendSuccess(res, await loadCheckout(authOf(req).id, params.paymentId));
+  res.status(200).json({
+    success: true,
+    data: await loadCheckout(authOf(req).id, params.paymentId),
+  });
 });
 
 /**
@@ -38,7 +40,7 @@ export const verifyPayment = asyncHandler(async (req: AuthedRequest, res: Respon
     body: verifyPaymentSchema,
   });
   const result = await verify(authOf(req).id, params.paymentId, body);
-  sendSuccess(res, result, { message: "Payment received" });
+  res.status(200).json({ success: true, message: "Payment received", data: result });
 });
 
 /**
@@ -49,7 +51,7 @@ export const verifyPayment = asyncHandler(async (req: AuthedRequest, res: Respon
 export const cancelPayment = asyncHandler(async (req: AuthedRequest, res: Response) => {
   const { params } = parseRequest(req, { params: paymentParams });
   const result = await cancelCheckout(authOf(req).id, params.paymentId);
-  sendSuccess(res, result, { message: "Checkout cancelled" });
+  res.status(200).json({ success: true, message: "Checkout cancelled", data: result });
 });
 
 /**
@@ -66,5 +68,5 @@ export const razorpayWebhook = asyncHandler(async (req: Request, res: Response) 
     body: z.instanceof(Buffer),
   });
   await handleRazorpayWebhook(body, headers["x-razorpay-signature"]);
-  sendSuccess(res, { received: true });
+  res.status(200).json({ success: true, data: { received: true } });
 });
