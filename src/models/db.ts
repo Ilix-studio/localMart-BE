@@ -15,8 +15,7 @@ export type Db = ClientSession | undefined;
  * happens. So `work` must only touch the database (no outside calls), and its
  * queries must run one after another on `tx`, never in parallel.
  *
- * Needs a replica set: MongoDB Atlas always is one, and the local container
- * (docker-compose.mongo.yml) is started as a single-node one.
+ * Needs a replica set: the database is on MongoDB Atlas, which always is one.
  */
 export const transaction = <T>(work: (tx: ClientSession) => Promise<T>): Promise<T> =>
   mongoose.connection.transaction(work);
