@@ -1,30 +1,25 @@
-# localMart-BE
+# localMart-BEE
 
 Express 5 + TypeScript API for the Local Mart customer, merchant, driver, farmer and admin apps. Data lives in MongoDB, accessed through Mongoose 9.
 
 ## Database setup (local)
 
-MongoDB runs in Docker (Docker Desktop must be running):
+There is no local database: development uses MongoDB Atlas. In `.env`, with the database name after the host:
+
+```
+MONGODB_URI=mongodb+srv://USER:PASS@cluster0.xxxxx.mongodb.net/localmart
+```
 
 ```bash
 npm install
-npm run db:up          # starts MongoDB on 127.0.0.1:27017 (docker-compose.mongo.yml)
 npm run db:seed        # admin accounts (SEED_* in .env) + demo catalogue + starter banners
 npm run dev
 ```
 
-In `.env`:
-
-```
-MONGODB_URI_LOCAL=mongodb://127.0.0.1:27017/localmart?directConnection=true
-```
-
-The container is a single-node **replica set**, because checkout runs in transactions and MongoDB only has transactions on a replica set. `directConnection=true` tells the driver to talk to that one node. To browse the data, connect [MongoDB Compass](https://www.mongodb.com/products/compass) to the same URL.
+Atlas must allow your IP (Network Access). Every Atlas cluster is a **replica set**, which checkout needs: it runs in transactions, and MongoDB only has transactions on a replica set. Without a database name in the URL, Atlas uses one called `test`. To browse the data, connect [MongoDB Compass](https://www.mongodb.com/products/compass) to the same URL.
 
 | Script | What it does |
 | --- | --- |
-| `npm run db:up` | Starts the local MongoDB container and waits until it takes writes |
-| `npm run db:down` | Stops it. The data stays in the `mongo-data` volume; add `-v` to the compose command to wipe it |
 | `npm run db:seed` | Idempotent seed of admins, the demo catalogue and banners (local) |
 
 There are no migrations. The collections and their indexes are declared one file per model in `src/models/` (`Product.ts`, `Order.ts`, …), and the server builds any missing index when it starts. The schema holds the field rules (allowed status values, non-negative prices and stock, rating 0–5), on creates and updates alike; rules that span fields (Rx only in medicine, a banner's picture or design) are checked by the services.
@@ -89,10 +84,10 @@ A banner shows exactly one of a picture (`image`, an http(s) URL) or a **design*
 
 ## Tests
 
-`npm test` runs the integration tests in `test/` with Node's test runner: the real app (middleware, routes, error handling) on a throwaway port, against a real MongoDB database. Point them at a disposable one; they empty it between tests, and refuse to run unless its name contains `test`. With `npm run db:up` running:
+`npm test` runs the integration tests in `test/` with Node's test runner: the real app (middleware, routes, error handling) on a throwaway port, against a real MongoDB database. Point them at a disposable one; they empty it between tests, and refuse to run unless its name contains `test`. Use a separate database on the Atlas cluster, never the `localmart` one:
 
 ```bash
-MONGODB_URI_TEST="mongodb://127.0.0.1:27017/localmart_test?directConnection=true" npm test
+MONGODB_URI_TEST="mongodb+srv://USER:PASS@cluster0.xxxxx.mongodb.net/localmart_test" npm test
 ```
 
 Razorpay is mocked; nothing leaves the machine. `npm run typecheck` type-checks `src/` and `test/` together.

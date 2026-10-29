@@ -7,7 +7,7 @@ const url = process.env.MONGODB_URI_TEST;
 if (!url) {
   throw new Error(
     "Set MONGODB_URI_TEST to a disposable MongoDB database (its name must contain 'test'), " +
-      "e.g. mongodb://127.0.0.1:27017/localmart_test?directConnection=true. It is emptied by the tests.",
+      "e.g. mongodb+srv://USER:PASS@cluster0.xxxxx.mongodb.net/localmart_test. It is emptied by the tests.",
   );
 }
 if (!/test/i.test(new URL(url).pathname)) {

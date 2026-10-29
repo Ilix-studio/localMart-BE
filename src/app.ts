@@ -4,6 +4,7 @@ import rateLimit from "express-rate-limit";
 import corsOptions from "./config/corOptions";
 import { errorHandler, routeNotFound } from "./middleware/errorMiddleware";
 import { requestId } from "./middleware/requestId";
+import { databaseStatus, statusPage } from "./utils/statusPage";
 
 //Routes
 import auth from "./routes/Admin/auth";
@@ -64,32 +65,25 @@ const shoppingLimiter = rateLimit({
   message: "Too many requests from this IP, please slow down",
 });
 
-// Health check endpoints (no rate limiting)
+// Status page and health checks (no rate limiting). `/` shows in a browser
+// whether MongoDB is connected; `/health` says the process is up, `/ready`
+// that it can serve requests (503 while the database is unreachable).
 app.get("/", (_req: Request, res: Response) => {
-  res.status(200).type("html").send(`<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Local Mart  API</title>
-    <style>
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #10131a; color: #eef2ff; font: 16px system-ui, sans-serif; }
-      main { max-width: 36rem; padding: 2rem; }
-      h1 { margin-bottom: .5rem; }
-      p { color: #aeb8cc; line-height: 1.6; }
-      a { color: #72e4c2; }
-      code { color: #d7def0; }
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>Local Mart  API</h1>
-      <p>The API service is running. Use the application to access Local Mart, or check the service status below.</p>
-      <p><a href="/health">Health</a> · <a href="/ready">Readiness</a></p>
-      <p>API routes are available under <code>/api</code>.</p>
-    </main>
-  </body>
-</html>`);
+  const db = databaseStatus();
+  res
+    .status(db.connected ? 200 : 503)
+    .set("Cache-Control", "no-store")
+    .type("html")
+    .send(statusPage(db));
+});
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.status(200).json({ success: true, status: "ok" });
+});
+
+app.get("/ready", (_req: Request, res: Response) => {
+  const { connected } = databaseStatus();
+  res.status(connected ? 200 : 503).json({ success: connected, ready: connected, mongo: connected });
 });
 app.get("/_ah/health", (req: Request, res: Response) => {
   res.status(200).send("OK");
