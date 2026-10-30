@@ -276,6 +276,37 @@ const MEDICINE = [
   },
 ];
 
+/**
+ * Wikimedia Commons photo by file name, the same photos CustomerApp used to
+ * bundle for its home tiles (credits in CustomerApp/assets/images/products).
+ */
+const commons = (file: string) =>
+  `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=800`;
+
+/**
+ * The products behind the home screen's tiles that the shelves above don't
+ * already carry. CustomerApp maps each tile to a productId (src/data/home-api.ts),
+ * so the name, photo and stock a shopper sees are the ones stored here and
+ * edited by an admin. Like every seeded product they start at zero stock.
+ */
+const HOME_TILES = [
+  { productId: "fresh-onion", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Onion", image: commons("Red onion bulb.jpg"), pack: "1 kg", price: 38 },
+  { productId: "fresh-brinjal", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Brinjal", image: commons("Eggplant aubergine brinjal.jpg"), pack: "1 kg", price: 44 },
+  { productId: "fresh-green-chilli", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Green chilli", image: commons("Chilli Peppers, greengrocers display, Redruth, Cornwall - October 2022.jpg"), pack: "250 g", price: 20 },
+  { productId: "fresh-cauliflower", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Cauliflower", image: commons("Stack of cauliflower heads.jpg"), pack: "1 piece", price: 35 },
+  { productId: "fresh-fruits", category: CATEGORY_SLUGS.FRESH, subCategory: "fruits", name: "Fresh fruits", image: commons("Fresh fruits in a woven basket on a wooden table.jpg"), pack: "1 kg mixed", price: 120 },
+  { productId: "fresh-goat-meat", category: CATEGORY_SLUGS.FRESH, subCategory: "chicken-duck-mutton", name: "Goat meat", image: commons("Goat chops.jpg"), pack: "1 kg", price: 720 },
+  { productId: "fresh-pork", category: CATEGORY_SLUGS.FRESH, subCategory: "chicken-duck-mutton", name: "Pork", image: commons("HK food ingredient red meat frozen pork chop raw butt steak October 2021 SS2 013.jpg"), pack: "1 kg", price: 340 },
+  { productId: "fresh-pigeon", category: CATEGORY_SLUGS.FRESH, subCategory: "chicken-duck-mutton", name: "Pigeon", image: commons("Roast Pigeon (14071176646).jpg"), pack: "1 bird", price: 280 },
+  { productId: "fresh-dry-fish", category: CATEGORY_SLUGS.FRESH, subCategory: "fresh-fish", name: "Dry fish", image: commons("Dried fish in Ramhari market.jpg"), pack: "250 g", price: 160 },
+  { productId: "grocery-chips-namkeen", category: CATEGORY_SLUGS.GROCERY, subCategory: "snacks-packaged-food", name: "Chips & namkeen", image: commons("Indian Snack in a bowl (Namkeen).jpg"), pack: "200 g pack", price: 60 },
+  { productId: "grocery-cold-drinks", category: CATEGORY_SLUGS.GROCERY, subCategory: "assam-tea-beverages", name: "Cold drinks", image: commons("Coca-Cola in Israel.jpg"), pack: "750 ml bottle", price: 40 },
+  { productId: "grocery-juices", category: CATEGORY_SLUGS.GROCERY, subCategory: "assam-tea-beverages", name: "Juices", image: commons("Orange juice in a glass.jpg"), pack: "1 L pack", price: 110 },
+  { productId: "grocery-ice-cream", category: CATEGORY_SLUGS.GROCERY, subCategory: "dairy-bakery", name: "Ice cream", image: commons("Ice cream cone with spoon.jpg"), pack: "500 ml tub", price: 150 },
+  { productId: "food-mishti", category: CATEGORY_SLUGS.FOOD, subCategory: "pitha-sweets", name: "Mishti", image: commons("Rasgulla Sweet.JPG"), pack: "6 pieces", price: 120 },
+  { productId: "food-pitha", category: CATEGORY_SLUGS.FOOD, subCategory: "pitha-sweets", name: "Pitha", image: commons("Assamese Pitha and other sweets.jpg"), pack: "4 pieces", price: 80 },
+];
+
 const RESTAURANTS = [
   {
     restaurantId: "rest-jonaki",
@@ -357,6 +388,7 @@ export const seedCatalog = async (): Promise<CatalogSeedResult> => {
     ...FRESH.map((p) => ({ ...p, category: CATEGORY_SLUGS.FRESH })),
     ...GROCERY.map((p) => ({ ...p, category: CATEGORY_SLUGS.GROCERY })),
     ...MEDICINE.map((p) => ({ ...p, category: CATEGORY_SLUGS.MEDICINE })),
+    ...HOME_TILES,
   ];
 
   let productsCreated = 0;
