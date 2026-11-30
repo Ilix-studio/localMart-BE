@@ -21,7 +21,7 @@ import { PAYMENT_STATUS } from "../types/payment.types";
 /** An order with who placed it and the shop fulfilling it: what toOrderDto reads. */
 export type OrderWithDetails = IOrder & {
   customer?: Pick<ICustomer, "name" | "phoneNumber">;
-  merchant: (Pick<IMerchant, "id" | "name" | "shopName" | "area">) | null;
+  merchant: (Pick<IMerchant, "id" | "name" | "shopName" | "area" | "location" | "shopPhotoUrl">) | null;
 };
 
 /** A new order. Its number is given when it is written. */
@@ -37,7 +37,7 @@ export type NewOrder = Pick<
   | "total"
   | "items"
 > &
-  Partial<Pick<IOrder, "merchantId" | "status" | "driverPayout" | "paymentId">>;
+  Partial<Pick<IOrder, "merchantId" | "status" | "driverPayout" | "paymentId" | "addressLocation">>;
 
 export interface OrderedQuantity {
   productId: string;
@@ -62,9 +62,9 @@ const withOrderDetails = async (orders: IOrder[], db?: Db): Promise<OrderWithDet
   const merchants = merchantIds.length
     ? await Merchant.find(
         { _id: { $in: merchantIds } },
-        { name: 1, shopName: 1, area: 1 },
+        { name: 1, shopName: 1, area: 1, location: 1, shopPhotoUrl: 1 },
         { session: db },
-      ).lean<Pick<Doc<IMerchant>, "_id" | "name" | "shopName" | "area">[]>()
+      ).lean<Pick<Doc<IMerchant>, "_id" | "name" | "shopName" | "area" | "location" | "shopPhotoUrl">[]>()
     : [];
 
   const customerById = new Map(customers.map(({ _id, ...c }) => [_id, c]));
@@ -207,7 +207,7 @@ export interface OrderDto {
 export type OrderWithItems = IOrder & {
   items: OrderItem[];
   customer?: Pick<ICustomer, "name" | "phoneNumber">;
-  merchant?: Pick<IMerchant, "id" | "name" | "shopName" | "area"> | null;
+  merchant?: Pick<IMerchant, "id" | "name" | "shopName" | "area" | "location" | "shopPhotoUrl"> | null;
   driver?: Pick<IDriver, "id" | "name"> | null;
 };
 

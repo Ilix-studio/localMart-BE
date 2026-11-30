@@ -7,6 +7,8 @@ interface CallOptions {
   body?: unknown;
   /** Sent as-is, for malformed bodies and signed webhook payloads. */
   raw?: string;
+  /** A multipart body, for uploads; fetch sets its Content-Type. */
+  form?: FormData;
   headers?: Record<string, string>;
 }
 
@@ -33,7 +35,7 @@ export const startApp = async (): Promise<Api> => {
   const call = async (
     method: string,
     path: string,
-    { token, body, raw, headers = {} }: CallOptions = {},
+    { token, body, raw, form, headers = {} }: CallOptions = {},
   ): Promise<ApiReply> => {
     const sendsBody = body !== undefined || raw !== undefined;
     const res = await fetch(base + path, {
@@ -43,7 +45,7 @@ export const startApp = async (): Promise<Api> => {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+      body: form ?? raw ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
     return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
   };

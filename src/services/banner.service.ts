@@ -24,10 +24,16 @@ type Actor = JwtPayload;
 export interface BannerDto {
   id: string;
   image?: string;
+  /** The picture's colour, "#RRGGBB"; absent for a design or a picture without one. */
+  color?: string;
   design?: BannerDesign;
   title: string;
   description?: string;
   offerText?: string;
+  /** The admin's colours, "#RRGGBB"; absent means the apps pick. */
+  titleColor?: string;
+  descriptionColor?: string;
+  buttonColor?: string;
   /** Lower shows first. */
   position: number;
   /** False while an admin has it hidden. Shoppers never see these. */
@@ -44,11 +50,15 @@ export interface BannerPage {
 export const toBannerDto = (banner: IBanner): BannerDto => ({
   id: banner.id,
   ...(banner.image ? { image: banner.image } : {}),
+  ...(banner.image && banner.color ? { color: banner.color } : {}),
   // Written through the validator, so it has the validator's shape.
   ...(banner.design ? { design: banner.design as BannerDesign } : {}),
   title: banner.title,
   ...(banner.description ? { description: banner.description } : {}),
   ...(banner.offerText ? { offerText: banner.offerText } : {}),
+  ...(banner.titleColor ? { titleColor: banner.titleColor } : {}),
+  ...(banner.descriptionColor ? { descriptionColor: banner.descriptionColor } : {}),
+  ...(banner.buttonColor ? { buttonColor: banner.buttonColor } : {}),
   position: banner.position,
   isActive: banner.isActive,
   createdAt: banner.createdAt,
@@ -146,9 +156,22 @@ export const updateBanner = async (
         : "A banner needs a picture or a design",
     );
   }
+  if (input.color && !image) {
+    throw ErrorResponse.validation("The colour comes from the picture, and this banner has none");
+  }
+  // The colour belongs to the picture: a design has none, and a new picture
+  // without its own colour drops the old picture's.
+  const pictureChanged = input.image !== undefined && input.image !== existing.image;
+  const color = !image
+    ? null
+    : input.color !== undefined
+      ? input.color
+      : pictureChanged
+        ? null
+        : existing.color;
   const doc = await Banner.findOneAndUpdate(
     { _id: bannerId },
-    { $set: input },
+    { $set: { ...input, color } },
     { returnDocument: "after" },
   ).lean<Doc<IBanner>>();
   // Deleted between the read above and this write.

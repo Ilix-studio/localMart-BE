@@ -62,13 +62,15 @@ export interface ProductPage {
 
 /**
  * A page of the public catalogue. In live mode the shelves drop anything with
- * no stock; in preview mode (nothing stocked yet) they show everything.
+ * no stock, unless the caller asks for sold-out products too
+ * (`includeSoldOut`); in preview mode (nothing stocked yet) they show
+ * everything.
  */
 export const listProducts = async (query: ListProductsQuery): Promise<ProductPage> => {
-  const { page, limit, ...filter } = query;
+  const { page, limit, includeSoldOut, ...filter } = query;
   const mode = resolveCatalogMode(await hasAnyStock());
   const { rows, total } = await findProductPage(
-    { ...filter, inStock: mode === "live" || filter.inStock },
+    { ...filter, inStock: includeSoldOut ? filter.inStock : mode === "live" || filter.inStock },
     { page, limit },
   );
 
@@ -77,6 +79,19 @@ export const listProducts = async (query: ListProductsQuery): Promise<ProductPag
     mode,
     page: pageMeta(page, limit, total),
   };
+};
+
+/**
+ * A page of every product on sale, stocked or not, for the admin's catalogue.
+ * Unlike the shelves it ignores live mode: a product nobody stocks still has
+ * to be found to be priced and stocked.
+ */
+export const listAllProducts = async (
+  query: ListProductsQuery,
+): Promise<Omit<ProductPage, "mode">> => {
+  const { page, limit, ...filter } = query;
+  const { rows, total } = await findProductPage(filter, { page, limit });
+  return { products: rows.map(toProductDto), page: pageMeta(page, limit, total) };
 };
 
 /** One product, with its sizes, for the product page. */

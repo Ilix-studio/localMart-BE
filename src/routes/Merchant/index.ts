@@ -1,7 +1,10 @@
 import merchantController from "../../controllers/merchant.controller";
+import { shopPhotoUpload } from "../../config/multerConfig";
 import {
   getShop,
   listShopOrders,
+  requireShopPhotoHours,
+  saveShopPhoto,
   setShopOpen,
   updateShopOrderStatus,
 } from "../../controllers/merchantOps.controller";
@@ -21,6 +24,13 @@ router.get("/me/shop", protect, authorize(ROLES.MERCHANT), getShop);
 
 const approvedMerchant = [protect, authorize(ROLES.MERCHANT), requireApprovedProfile];
 router.patch("/me/shop", ...approvedMerchant, setShopOpen);
+router.post(
+  "/me/shop/photo",
+  ...approvedMerchant,
+  requireShopPhotoHours,
+  shopPhotoUpload.single("photo"),
+  saveShopPhoto,
+);
 router.get("/me/orders", ...approvedMerchant, listShopOrders);
 router.patch("/me/orders/:id/status", ...approvedMerchant, updateShopOrderStatus);
 

@@ -13,7 +13,7 @@ export interface IFarmer extends PartnerFields {
   district: string | null;
   state: string | null;
   pincode: string | null;
-  /** Total land, in `landUnit` (acre | hectare | bigha). */
+  /** Total land, in `landUnit` (acre | hectare | bigha | katha | lecha). */
   landSize: number | null;
   landUnit: string;
 }

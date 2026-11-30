@@ -146,6 +146,7 @@ export const createOrder = asyncHandler(
           addressCity: address.city,
           addressState: address.state,
           addressPincode: address.pincode,
+          addressLocation: address.location ?? null,
           paymentMethod,
           // Summed in paise, so the total never picks up float error.
           total: toRupees(lines.reduce((sum, l) => sum + toPaise(l.price) * l.quantity, 0)),

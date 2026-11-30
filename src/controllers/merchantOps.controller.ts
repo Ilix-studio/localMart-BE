@@ -1,12 +1,21 @@
-import { Response } from "express";
+import { NextFunction, Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
+import { cloudinaryConfigured } from "../config/cloudinaryConfig";
+import { deleteImage, uploadImageBuffer } from "../config/helperUpload";
 import logger from "../utils/logger";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
-import { Doc } from "../models/db";
+import { Doc, toRow } from "../models/db";
 import Merchant, { type IMerchant } from "../models/Merchant";
 import Order, { type IOrder } from "../models/Order";
 import { findOrdersWithDetails, findOrderWithDetails, toOrderDto } from "../services/order.service";
+import {
+  isShopPhotoTime,
+  SHOP_FIX_MAX_ACCURACY_M,
+  SHOP_PHOTO_HOURS,
+  toShopDto,
+} from "../services/shop.service";
+import { checkFix } from "../utils/geo";
 import { AuthedRequest } from "../types/auth.types";
 import {
   MERCHANT_TRANSITIONS,
@@ -103,7 +112,7 @@ export const updateShopOrderStatus = asyncHandler(
 );
 
 /**
- * @desc    The shop's name, area and whether it is taking orders
+ * @desc    The shop's name, area, whether it is taking orders, and its photo and location
  * @route   GET /api/merchants/me/shop
  * @access  Merchant
  */
@@ -112,16 +121,77 @@ export const getShop = asyncHandler(async (req: AuthedRequest, res: Response) =>
   if (!m) {
     throw ErrorResponse.notFound("Merchant not found");
   }
-  res.status(200).json({
-    success: true,
-    data: {
-      name: m.shopName ?? m.name,
-      owner: m.name,
-      area: m.area ?? undefined,
-      isOpen: m.isOpen,
-      profileStatus: m.profileStatus,
+  res.status(200).json({ success: true, data: toShopDto(toRow(m)) });
+});
+
+const hourLabel = (h: number): string => (h < 12 ? `${h} am` : h === 12 ? "12 pm" : `${h - 12} pm`);
+
+/**
+ * Refuses a shop photo outside its hours before the file is read, so a phone
+ * doesn't send megabytes only to be told no. The server's clock decides, not
+ * the phone's.
+ */
+export const requireShopPhotoHours = (_req: Request, _res: Response, next: NextFunction): void => {
+  if (!isShopPhotoTime()) {
+    throw ErrorResponse.invalidState(
+      `Shop photos can be taken between ${hourLabel(SHOP_PHOTO_HOURS.from)} and ${hourLabel(SHOP_PHOTO_HOURS.to)}`,
+    );
+  }
+  next();
+};
+
+/**
+ * @desc    Save the shop photo and, with it, where the shop is
+ * @route   POST /api/merchants/me/shop/photo (multipart: "photo", plus lat, lng, accuracy and mocked)
+ * @access  Approved Merchant, 10:00 to 17:00 India time
+ *
+ * The app takes the photo in its own camera (there is no gallery picker) and
+ * reads the phone's GPS at the shutter. The fix must be inside India, precise
+ * to SHOP_FIX_MAX_ACCURACY_M and not from a mock-location app; it then
+ * becomes the shop's location, where delivery trips start.
+ */
+export const saveShopPhoto = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const file = (req as AuthedRequest & { file?: Express.Multer.File }).file;
+  if (!file) {
+    throw ErrorResponse.validation("Attach the shop photo as a JPG, PNG or WebP under 5 MB");
+  }
+  const fix = checkFix(req.body ?? {}, SHOP_FIX_MAX_ACCURACY_M);
+  if ("error" in fix) {
+    throw ErrorResponse.validation(fix.error);
+  }
+  if (!cloudinaryConfigured()) {
+    throw ErrorResponse.unavailable("Photo upload is not available right now");
+  }
+
+  const merchantId = String(req.auth?.id);
+  const previous = await Merchant.findOne({ _id: merchantId }, { shopPhotoPublicId: 1 })
+    .orFail()
+    .lean<{ shopPhotoPublicId: string | null }>();
+  const photo = await uploadImageBuffer(file.buffer, `local-mart/shop-photos/${merchantId}`);
+  const m = await Merchant.findOneAndUpdate(
+    { _id: merchantId },
+    {
+      $set: {
+        location: fix.point,
+        locationAccuracyM: fix.accuracyM,
+        shopPhotoUrl: photo.url,
+        shopPhotoPublicId: photo.publicId,
+        shopPhotoTakenAt: new Date(),
+      },
     },
-  });
+    { returnDocument: "after" },
+  )
+    .orFail()
+    .lean<Doc<IMerchant>>();
+
+  if (previous.shopPhotoPublicId) {
+    // The new photo is already saved: an old one left behind costs storage, not correctness.
+    deleteImage(previous.shopPhotoPublicId).catch((error) =>
+      logger.warn(`Old shop photo ${previous.shopPhotoPublicId} was not deleted: ${error}`),
+    );
+  }
+  logger.info(`Shop photo and location saved for merchant ${merchantId} (±${Math.round(fix.accuracyM)} m)`);
+  res.status(200).json({ success: true, data: toShopDto(toRow(m)) });
 });
 
 /**

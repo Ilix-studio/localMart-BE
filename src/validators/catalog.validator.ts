@@ -102,6 +102,11 @@ export const listProductsQuery = z.object({
   search: optionalParam(text(100)),
   /** "true" lists only what can be bought now. Live mode always does. */
   inStock: optionalParam(z.enum(["true", "false"]).transform((v) => v === "true")),
+  /**
+   * "true" keeps sold-out products in the list even in live mode, for a shelf
+   * that shows what is coming (still only active, approved products).
+   */
+  includeSoldOut: optionalParam(z.enum(["true", "false"]).transform((v) => v === "true")),
   ...pagination(MAX_PRODUCTS_PAGE),
 });
 

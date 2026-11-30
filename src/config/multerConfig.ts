@@ -28,3 +28,12 @@ export const productImageUpload = multer({
     cb(null, IMAGE_MIME_TYPES.includes(file.mimetype));
   },
 });
+
+/** The shop photo: one camera shot, held in memory like the rest. */
+export const shopPhotoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: IMAGE_MAX_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    cb(null, IMAGE_MIME_TYPES.includes(file.mimetype));
+  },
+});

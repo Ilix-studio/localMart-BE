@@ -1,6 +1,8 @@
 import Address, { type IAddress } from "../models/Address";
 import type { ICustomer } from "../models/Customer";
 import { Doc, toRow } from "../models/db";
+import type { LocationDto } from "../types/geo.types";
+import { toLocationDto } from "../utils/geo";
 import { generateToken } from "../utils/jwt";
 import { ROLES } from "../types/auth.types";
 
@@ -32,6 +34,8 @@ export interface AddressDto {
   city: string;
   state: string;
   pincode: string;
+  /** The pinned door; absent until the customer pins it. */
+  location?: LocationDto;
 }
 
 export const toAddressDto = (address: IAddress): AddressDto => ({
@@ -41,6 +45,7 @@ export const toAddressDto = (address: IAddress): AddressDto => ({
   city: address.city,
   state: address.state,
   pincode: address.pincode,
+  location: toLocationDto(address.location, address.locationAccuracyM),
 });
 
 /** One of this customer's saved addresses. Someone else's is simply not found. */

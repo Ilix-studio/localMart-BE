@@ -13,8 +13,18 @@ import {
   findOrderWithDetails,
   OrderWithItems,
 } from "../services/order.service";
+import {
+  navigationUrl,
+  planTrip,
+  rankByTrip,
+  toTripDto,
+  type Trip,
+  type TripDto,
+} from "../services/route.service";
 import { AuthedRequest } from "../types/auth.types";
+import type { LatLng } from "../types/geo.types";
 import { DRIVER_ACTIVE_STATUSES, ORDER_STATUS } from "../types/order.types";
+import { fromGeoPoint, parseLatLng } from "../utils/geo";
 
 /**
  * Where a delivery is, as the driver sees it. It folds the order status and
@@ -40,6 +50,15 @@ export interface DeliveryDto {
   payout: number;
   readyAt?: Date;
   deliveredAt?: Date;
+  /** Where the shop is, from its photo, and the photo itself, so the driver can find it and recognise it. */
+  pickup?: LatLng;
+  shopPhotoUrl?: string;
+  /** The customer's pinned door. Only for the driver carrying the delivery. */
+  dropoff?: LatLng;
+  /** What is left of the trip, estimated; absent while the shop or the door has no position. */
+  trip?: TripDto;
+  /** Google Maps turn-by-turn links to the shop and, for the driver carrying it, to the door. */
+  navigation?: { toShop?: string; toCustomer?: string };
 }
 
 const stageOf = (order: OrderWithItems): DeliveryStage => {
@@ -48,10 +67,11 @@ const stageOf = (order: OrderWithItems): DeliveryStage => {
   return order.driverId ? "accepted" : "available";
 };
 
-const toDeliveryDto = (order: OrderWithItems): DeliveryDto => ({
+/** What every delivery shows, with or without positions. */
+const deliveryFields = (order: OrderWithItems, stage: DeliveryStage) => ({
   id: order.id,
   number: order.number,
-  stage: stageOf(order),
+  stage,
   shopName: order.merchant?.shopName ?? order.merchant?.name ?? "Shop",
   shopArea: order.merchant?.area ?? "",
   customerName: order.customer?.name ?? order.customer?.phoneNumber ?? "Customer",
@@ -62,10 +82,45 @@ const toDeliveryDto = (order: OrderWithItems): DeliveryDto => ({
   deliveredAt: order.deliveredAt ?? undefined,
 });
 
+const shopAt = (order: OrderWithItems): LatLng | null =>
+  order.merchant?.location ? fromGeoPoint(order.merchant.location) : null;
+
+const doorAt = (order: OrderWithItems): LatLng | null =>
+  order.addressLocation ? fromGeoPoint(order.addressLocation) : null;
+
+/** The trip left for this order, from the driver's position when the app sent it. */
+const tripOf = (order: OrderWithItems, driverAt: LatLng | null, now = new Date()): Trip | null =>
+  planTrip({ status: order.status, shop: shopAt(order), home: doorAt(order), driver: driverAt, now });
+
+const toDeliveryDto = (order: OrderWithItems, trip = tripOf(order, null)): DeliveryDto => {
+  const stage = stageOf(order);
+  const shop = shopAt(order);
+  // A door is the customer's home: only the driver taking the order there gets its exact position.
+  const door = stage === "accepted" || stage === "picked_up" ? doorAt(order) : null;
+  return {
+    ...deliveryFields(order, stage),
+    pickup: shop ?? undefined,
+    shopPhotoUrl: order.merchant?.shopPhotoUrl ?? undefined,
+    dropoff: door ?? undefined,
+    trip: trip ? toTripDto(trip) : undefined,
+    navigation:
+      shop || door
+        ? {
+            ...(shop && stage !== "picked_up" && stage !== "delivered" ? { toShop: navigationUrl(shop) } : {}),
+            ...(door ? { toCustomer: navigationUrl(door) } : {}),
+          }
+        : undefined,
+  };
+};
+
 /**
  * @desc    Deliveries this driver can take, is carrying, or has finished
- * @route   GET /api/drivers/me/deliveries
+ * @route   GET /api/drivers/me/deliveries?lat=&lng= (the driver's position, optional)
  * @access  Approved Driver
+ *
+ * With the driver's position, each trip starts from where they are, and the
+ * deliveries waiting for a driver come quickest-to-finish first (rankByTrip).
+ * Without it, trips start at the shop and the list stays newest first.
  */
 export const listDeliveries = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
@@ -84,9 +139,19 @@ export const listDeliveries = asyncHandler(
       ),
     ]);
 
+    const driverAt = parseLatLng(req.query.lat, req.query.lng);
+    const now = new Date();
+    const planned = orders.map((order) => ({ order, trip: tripOf(order, driverAt, now) }));
+    const waiting = planned.filter(({ order }) => stageOf(order) === "available");
+    const others = planned.filter(({ order }) => stageOf(order) !== "available");
+    const ordered = [...(driverAt ? rankByTrip(waiting, ({ trip }) => trip) : waiting), ...others];
+
     res.status(200).json({
       success: true,
-      data: { online: driver.isAvailable, deliveries: orders.map(toDeliveryDto) },
+      data: {
+        online: driver.isAvailable,
+        deliveries: ordered.map(({ order, trip }) => toDeliveryDto(order, trip)),
+      },
     });
   },
 );

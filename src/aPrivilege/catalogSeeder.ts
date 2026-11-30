@@ -291,6 +291,9 @@ const commons = (file: string) =>
  */
 const HOME_TILES = [
   { productId: "fresh-onion", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Onion", image: commons("Red onion bulb.jpg"), pack: "1 kg", price: 38 },
+  // Tomato, potato, onion, garlic and peeled garlic are the commodities the apps sell for now.
+  { productId: "fresh-garlic", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Garlic", image: commons("Garlic.jpg"), pack: "1 kg", price: 180 },
+  { productId: "fresh-peeled-garlic", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Peeled garlic", image: commons("Peeled garlic cloves.jpg"), pack: "1 kg", price: 280 },
   { productId: "fresh-brinjal", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Brinjal", image: commons("Eggplant aubergine brinjal.jpg"), pack: "1 kg", price: 44 },
   { productId: "fresh-green-chilli", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Green chilli", image: commons("Chilli Peppers, greengrocers display, Redruth, Cornwall - October 2022.jpg"), pack: "250 g", price: 20 },
   { productId: "fresh-cauliflower", category: CATEGORY_SLUGS.FRESH, subCategory: "seasonal-vegetables", name: "Cauliflower", image: commons("Stack of cauliflower heads.jpg"), pack: "1 piece", price: 35 },
@@ -305,6 +308,29 @@ const HOME_TILES = [
   { productId: "grocery-ice-cream", category: CATEGORY_SLUGS.GROCERY, subCategory: "dairy-bakery", name: "Ice cream", image: commons("Ice cream cone with spoon.jpg"), pack: "500 ml tub", price: 150 },
   { productId: "food-mishti", category: CATEGORY_SLUGS.FOOD, subCategory: "pitha-sweets", name: "Mishti", image: commons("Rasgulla Sweet.JPG"), pack: "6 pieces", price: 120 },
   { productId: "food-pitha", category: CATEGORY_SLUGS.FOOD, subCategory: "pitha-sweets", name: "Pitha", image: commons("Assamese Pitha and other sweets.jpg"), pack: "4 pieces", price: 80 },
+];
+
+/**
+ * Everyday staples a grocery shop stocks, so grocery and general stores have a
+ * full list to pick from in the merchant app. Prices are placeholders for an
+ * admin to correct; stock starts at zero like every seeded product.
+ */
+const GROCERY_STAPLES = [
+  { productId: "grocery-sugar", subCategory: "rice-atta-dal", name: "Sugar", image: commons("Granulated White Sugar with Large Crystals, Bright Front Light.jpg"), pack: "1 kg pouch", price: 48 },
+  { productId: "grocery-toor-dal", subCategory: "rice-atta-dal", name: "Toor dal", image: commons("Tur Dal.JPG"), pack: "1 kg pouch", price: 160 },
+  { productId: "grocery-moong-dal", subCategory: "rice-atta-dal", name: "Moong dal", image: commons("Moong Dal.jpg"), pack: "1 kg pouch", price: 140 },
+  { productId: "grocery-besan", subCategory: "rice-atta-dal", name: "Besan (gram flour)", image: commons("Gram flour AvL.jpg"), pack: "500 g pack", price: 55 },
+  { productId: "grocery-poha", subCategory: "rice-atta-dal", name: "Poha (flattened rice)", image: commons("Flattened Rice (Poha) (49684434042).jpg"), pack: "500 g pack", price: 40 },
+  { productId: "grocery-sooji", subCategory: "rice-atta-dal", name: "Sooji (semolina)", image: commons("Semolina Sooji (49684140806).jpg"), pack: "500 g pack", price: 35 },
+  { productId: "grocery-salt", subCategory: "oil-ghee-spices", name: "Iodised salt", image: commons("Salt Crystals macro.jpg"), pack: "1 kg pack", price: 28 },
+  { productId: "grocery-turmeric", subCategory: "oil-ghee-spices", name: "Turmeric powder", image: commons("Curcuma longa roots.jpg"), pack: "200 g pack", price: 70 },
+  { productId: "grocery-chilli-powder", subCategory: "oil-ghee-spices", name: "Red chilli powder", image: commons("Red Chili Powder (Lall Mirch) (49695826571).jpg"), pack: "200 g pack", price: 90 },
+  { productId: "grocery-cumin", subCategory: "oil-ghee-spices", name: "Cumin seeds (jeera)", image: commons("Seeds of Cumin.jpg"), pack: "100 g pack", price: 60 },
+  { productId: "grocery-sunflower-oil", subCategory: "oil-ghee-spices", name: "Refined sunflower oil", image: commons("Bottle 1 liter Sunflower refined oil.jpg"), pack: "1 L bottle", price: 155 },
+  { productId: "grocery-ghee", subCategory: "oil-ghee-spices", name: "Ghee", image: commons("Butterschmalz-3.jpg"), pack: "500 ml jar", price: 330 },
+  { productId: "grocery-bread", subCategory: "dairy-bakery", name: "Sandwich bread", image: commons("Tin Loaf - one slash in the crust.jpg"), pack: "400 g loaf", price: 40 },
+  { productId: "grocery-instant-noodles", subCategory: "snacks-packaged-food", name: "Instant noodles", image: commons("Instant Noodles.jpg"), pack: "Pack of 4", price: 56 },
+  { productId: "grocery-bath-soap", subCategory: "cleaning-household", name: "Bath soap", image: commons("A bar of soap.jpg"), pack: "Pack of 4", price: 120 },
 ];
 
 const RESTAURANTS = [
@@ -389,6 +415,7 @@ export const seedCatalog = async (): Promise<CatalogSeedResult> => {
     ...GROCERY.map((p) => ({ ...p, category: CATEGORY_SLUGS.GROCERY })),
     ...MEDICINE.map((p) => ({ ...p, category: CATEGORY_SLUGS.MEDICINE })),
     ...HOME_TILES,
+    ...GROCERY_STAPLES.map((p) => ({ ...p, category: CATEGORY_SLUGS.GROCERY })),
   ];
 
   let productsCreated = 0;

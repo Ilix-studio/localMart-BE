@@ -147,6 +147,76 @@ describe("admin banner writes", () => {
     );
   });
 
+  it("keep a picture's colour until the picture changes", async () => {
+    const admin = await makeAdmin();
+    const created = await api.call("POST", "/banners", {
+      token: admin.token,
+      body: { ...newBanner, color: "#E9D8C1" },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.data.color, "#E9D8C1");
+    const id = created.body.data.id;
+
+    // Other changes keep it.
+    const retitled = await api.call("PATCH", `/banners/${id}`, {
+      token: admin.token,
+      body: { title: "Renamed" },
+    });
+    assert.equal(retitled.body.data.color, "#E9D8C1");
+
+    // A new picture without a colour drops the old picture's.
+    const repictured = await api.call("PATCH", `/banners/${id}`, {
+      token: admin.token,
+      body: { image: "https://res.cloudinary.com/demo/image/upload/diwali.jpg" },
+    });
+    assert.equal(repictured.status, 200);
+    assert.equal("color" in repictured.body.data, false);
+
+    const recoloured = await api.call("PATCH", `/banners/${id}`, {
+      token: admin.token,
+      body: { color: "#3A2A1E" },
+    });
+    assert.equal(recoloured.body.data.color, "#3A2A1E");
+
+    // A design has none.
+    const designed = await api.call("PATCH", `/banners/${id}`, {
+      token: admin.token,
+      body: { image: null, design: { theme: "forest", art: "produce" } },
+    });
+    assert.equal(designed.status, 200);
+    assert.equal("color" in designed.body.data, false);
+    assert.equal((await Banner.findById(id).orFail()).color, null);
+  });
+
+  it("keep the admin's own text and button colours, and clear them with null", async () => {
+    const admin = await makeAdmin();
+    const colours = { titleColor: "#7A2142", descriptionColor: "#3E423C", buttonColor: "#F4B23E" };
+    const created = await api.call("POST", "/banners", {
+      token: admin.token,
+      body: { ...newBanner, ...colours },
+    });
+    assert.equal(created.status, 201);
+    assert.deepEqual(
+      [created.body.data.titleColor, created.body.data.descriptionColor, created.body.data.buttonColor],
+      Object.values(colours),
+    );
+
+    const cleared = await api.call("PATCH", `/banners/${created.body.data.id}`, {
+      token: admin.token,
+      body: { titleColor: null, buttonColor: null },
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal("titleColor" in cleared.body.data, false);
+    assert.equal("buttonColor" in cleared.body.data, false);
+    assert.equal(cleared.body.data.descriptionColor, "#3E423C");
+
+    const bad = await api.call("POST", "/banners", {
+      token: admin.token,
+      body: { ...newBanner, buttonColor: "orange" },
+    });
+    assert.equal(bad.status, 400);
+  });
+
   it("lists every banner for the admin, filterable by shown or hidden", async () => {
     const admin = await makeAdmin();
     await makeBanner({ title: "Shown", position: 1 });
@@ -244,6 +314,20 @@ describe("designed banners (drawn by the apps, no picture)", () => {
     // Stored as null, so the banner has exactly one of a picture and a design.
     const row = await Banner.findById(banner.id).orFail();
     assert.equal(row.design, null);
+  });
+
+  it("refuse a colour on a design, or one that isn't #RRGGBB", async () => {
+    const admin = await makeAdmin();
+
+    for (const body of [
+      { ...designed, color: "#E9D8C1" },
+      { ...newBanner, color: "beige" },
+      { ...newBanner, color: "#E9D8C" },
+    ]) {
+      const r = await api.call("POST", "/banners", { token: admin.token, body });
+      assert.equal(r.status, 400, JSON.stringify(body));
+    }
+    assert.equal(await Banner.countDocuments(), 0);
   });
 
   it("refuse both, neither, or a design the apps can't draw", async () => {

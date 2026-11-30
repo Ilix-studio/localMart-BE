@@ -37,7 +37,8 @@ export const CROP_SLUGS = Object.keys(CROPS) as CropSlug[];
 export const isCropSlug = (value: unknown): value is CropSlug =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(CROPS, value);
 
-export const LAND_UNITS = ["acre", "hectare", "bigha"] as const;
+/** Lecha, katha and bigha are Assam's: 1 lecha = 144 sq ft, 20 lechas = 1 katha, 5 kathas = 1 bigha (14,400 sq ft). */
+export const LAND_UNITS = ["acre", "hectare", "bigha", "katha", "lecha"] as const;
 export type LandUnit = (typeof LAND_UNITS)[number];
 
 /** Planting date plus the crop's typical days to harvest. */

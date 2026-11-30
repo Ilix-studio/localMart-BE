@@ -1,8 +1,9 @@
 import { Schema, model } from "mongoose";
 
-import { text, options } from "./shared/fields";
+import { accuracy, date, geoPoint, text, options } from "./shared/fields";
 import { type PartnerFields, partnerFields, partnerIndexes } from "./shared/partner";
 import { type Doc } from "./db";
+import type { GeoPoint } from "../types/geo.types";
 
 export interface IMerchant extends PartnerFields {
   shopName: string | null;
@@ -16,6 +17,16 @@ export interface IMerchant extends PartnerFields {
   area: string | null;
   /** Whether the shop is taking orders right now (the Shop tab's switch). */
   isOpen: boolean;
+  /**
+   * Where the shop is: the phone's GPS fix when the shop photo was taken
+   * (see shop.service). Delivery trips start here.
+   */
+  location: GeoPoint | null;
+  locationAccuracyM: number | null;
+  shopPhotoUrl: string | null;
+  /** Cloudinary id, to delete the old photo when a new one is taken. */
+  shopPhotoPublicId: string | null;
+  shopPhotoTakenAt: Date | null;
 }
 
 const MerchantSchema = new Schema<Doc<IMerchant>>(
@@ -25,6 +36,11 @@ const MerchantSchema = new Schema<Doc<IMerchant>>(
     businessTypes: { type: [String], default: ["general-store"] },
     area: text,
     isOpen: { type: Boolean, default: true },
+    location: geoPoint,
+    locationAccuracyM: accuracy,
+    shopPhotoUrl: text,
+    shopPhotoPublicId: text,
+    shopPhotoTakenAt: date,
   },
   options,
 );

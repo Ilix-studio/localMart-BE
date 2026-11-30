@@ -1,9 +1,10 @@
 import { Schema, model } from "mongoose";
 
-import { id, text, date, money, options } from "./shared/fields";
+import { id, text, date, geoPoint, money, options } from "./shared/fields";
 import { ORDER_STATUS } from "../types/order.types";
 import { ONLINE_PAYMENT_METHOD } from "../types/payment.types";
 import { type Doc } from "./db";
+import type { GeoPoint } from "../types/geo.types";
 
 /**
  * What was bought, as it was at purchase time: kept inside its order and
@@ -59,6 +60,8 @@ export interface IOrder {
   addressCity: string;
   addressState: string;
   addressPincode: string;
+  /** The address's pinned door, if it had one. Delivery trips end here. */
+  addressLocation: GeoPoint | null;
   paymentMethod: string;
   /** The online payment this order was checked out with. Null for older orders. */
   paymentId: string | null;
@@ -89,6 +92,7 @@ const OrderSchema = new Schema<Doc<IOrder>>(
     addressCity: { type: String, required: true },
     addressState: { type: String, required: true },
     addressPincode: { type: String, required: true },
+    addressLocation: geoPoint,
     paymentMethod: {
       type: String,
       required: true,

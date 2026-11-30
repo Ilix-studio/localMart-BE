@@ -16,6 +16,9 @@ const imageUrl = z
   .max(2048)
   .pipe(z.url({ protocol: /^https?$/, message: "Use an http(s) image URL" }));
 
+/** A colour, "#RRGGBB": a picture's own (read from it by the admin app), or one the admin chose. */
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a colour like #E9D8C1");
+
 /**
  * Colour themes for a designed banner. The customer and admin apps hold the
  * colours for each (CustomerApp `bannerThemes`, localMart-Admin
@@ -83,10 +86,15 @@ const bannerDesign = z.strictObject({
  */
 const bannerFields = {
   image: imageUrl.nullable(),
+  color: hexColor.nullable(),
   design: bannerDesign.nullable(),
   title: text(120),
   description: text(500).nullable(),
   offerText: text(60).nullable(),
+  /** The admin's colours for the title, description and button; null is automatic. */
+  titleColor: hexColor.nullable(),
+  descriptionColor: hexColor.nullable(),
+  buttonColor: hexColor.nullable(),
   /** Lower shows first on the home screen. */
   position: z.number().int().min(0).max(10_000),
   isActive: z.boolean(),
@@ -95,12 +103,14 @@ const bannerFields = {
 export const bannerParams = z.object({ bannerId: z.uuid("Not a banner id") });
 
 const PICTURE_OR_DESIGN = "Give the banner a picture or a design, not both";
+const COLOR_NEEDS_PICTURE = "The colour comes from the picture: send it with one, not with a design";
 
 export const createBannerSchema = z
   .object(bannerFields)
   .partial()
   .required({ title: true })
-  .refine((b) => !b.image !== !b.design, { message: PICTURE_OR_DESIGN, path: ["image"] });
+  .refine((b) => !b.image !== !b.design, { message: PICTURE_OR_DESIGN, path: ["image"] })
+  .refine((b) => !b.color || Boolean(b.image), { message: COLOR_NEEDS_PICTURE, path: ["color"] });
 
 /**
  * Switching between a picture and a design sends the new one and null for the
@@ -112,7 +122,8 @@ export const updateBannerSchema = z
   .refine((fields) => Object.keys(fields).length > 0, {
     message: "Send at least one field to change",
   })
-  .refine((b) => !(b.image && b.design), { message: PICTURE_OR_DESIGN, path: ["image"] });
+  .refine((b) => !(b.image && b.design), { message: PICTURE_OR_DESIGN, path: ["image"] })
+  .refine((b) => !(b.color && b.design), { message: COLOR_NEEDS_PICTURE, path: ["color"] });
 
 /** The shopper's list: active banners only, so nothing to filter by. */
 export const listBannersQuery = z.object(pagination(MAX_BANNERS_PAGE));

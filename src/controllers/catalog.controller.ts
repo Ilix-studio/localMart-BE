@@ -24,6 +24,7 @@ import { proposalsQuery, reviewProductSchema } from "../validators/listing.valid
  * @access  Public
  *
  * `meta.showStock` tells clients whether stock status means anything yet.
+ * `includeSoldOut=true` keeps sold-out products in a live catalogue's list.
  */
 export const listProducts = asyncHandler(async (req: Request, res: Response) => {
   const { query } = parseRequest(req, { query: listProductsQuery });
@@ -34,6 +35,17 @@ export const listProducts = asyncHandler(async (req: Request, res: Response) => 
     data: products,
     meta: { mode, showStock: mode === "live", ...page },
   });
+});
+
+/**
+ * @desc    Every product on sale, out of stock ones too, filtered like GET /api/products
+ * @route   GET /api/products/admin/catalog?category=grocery&page=1&limit=100
+ * @access  Admin
+ */
+export const listAllProducts = asyncHandler(async (req: Request, res: Response) => {
+  const { query } = parseRequest(req, { query: listProductsQuery });
+  const { products, page } = await catalog.listAllProducts(query);
+  res.status(200).json({ success: true, count: products.length, data: products, meta: page });
 });
 
 /**

@@ -385,6 +385,7 @@ export const checkout = async (
             addressCity: address.city,
             addressState: address.state,
             addressPincode: address.pincode,
+            addressLocation: address.location ?? null,
             total: toRupees(sumPaise(shopLines)),
             driverPayout: DRIVER_PAYOUT_RUPEES,
             items: shopLines.map((l) => ({

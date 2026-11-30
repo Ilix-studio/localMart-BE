@@ -16,6 +16,13 @@ export interface IBanner {
    */
   image: string | null;
   /**
+   * The colour of the picture's left side, where the text sits, as "#RRGGBB".
+   * The admin app reads it from the picture when it's set; the customer app
+   * fades the picture into it and picks dark or light text to suit. Null for a
+   * design, and for a picture nobody has read it from yet.
+   */
+  color: string | null;
+  /**
    * A banner the apps draw in code when there is no picture: { theme, art },
    * keys from BANNER_THEMES and BANNER_ARTS in src/validators/banner.validator.ts.
    */
@@ -24,6 +31,16 @@ export interface IBanner {
   description: string | null;
   /** A short deal line, e.g. "Flat 20% off". */
   offerText: string | null;
+  /**
+   * The admin's own colours for the title, the description and the Shop Now
+   * button, "#RRGGBB" each, on a picture or a design. Null leaves the apps'
+   * automatic choice (picked to read on the picture's colour, or the design's
+   * theme). The button's label stays automatic: dark or white, whichever reads
+   * on the button.
+   */
+  titleColor: string | null;
+  descriptionColor: string | null;
+  buttonColor: string | null;
   position: number;
   isActive: boolean;
   createdAt: Date;
@@ -34,6 +51,7 @@ const BannerSchema = new Schema<Doc<IBanner>>(
   {
     _id: id,
     image: text,
+    color: text,
     design: {
       type: new Schema(
         { theme: { type: String, required: true }, art: { type: String, required: true } },
@@ -44,6 +62,9 @@ const BannerSchema = new Schema<Doc<IBanner>>(
     title: { type: String, required: true },
     description: text,
     offerText: text,
+    titleColor: text,
+    descriptionColor: text,
+    buttonColor: text,
     position: { ...count, default: 0 },
     isActive: { type: Boolean, default: true },
   },

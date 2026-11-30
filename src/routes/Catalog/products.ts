@@ -4,6 +4,7 @@ import {
   createProduct,
   deleteProduct,
   getProduct,
+  listAllProducts,
   listProducts,
   listProposals,
   reviewProduct,
@@ -64,6 +65,7 @@ router.delete("/images", ...adminOnly, deleteProductImage);
 router.post("/", ...adminOnly, createProduct);
 router.patch("/:productId", ...adminOnly, updateProduct);
 router.delete("/:productId", ...adminOnly, deleteProduct);
+router.get("/admin/catalog", ...adminOnly, listAllProducts);
 router.get("/admin/proposals", ...adminOnly, listProposals);
 router.patch("/:productId/approval", ...adminOnly, reviewProduct);
 

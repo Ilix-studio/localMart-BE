@@ -4,6 +4,7 @@ import asyncHandler from "express-async-handler";
 import { Doc, toRow } from "../models/db";
 import Address, { type IAddress } from "../models/Address";
 import Customer, { type ICustomer } from "../models/Customer";
+import { checkFix, type PositionFix } from "../utils/geo";
 import logger from "../utils/logger";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { verifyFirebaseIdToken } from "../services/firebase.service";
@@ -238,7 +239,22 @@ export const listAddresses = asyncHandler(
 );
 
 /**
- * @desc    Save a new delivery address
+ * A door pinned from the customer's phone. They may be indoors, where GPS is
+ * weaker, so this allows more slack than a shop's fix.
+ */
+const ADDRESS_FIX_MAX_ACCURACY_M = 100;
+
+/** The pin in a request body (lat, lng, accuracy, mocked), or a refusal. */
+const addressFix = (body: Record<string, unknown>): PositionFix => {
+  const fix = checkFix(body, ADDRESS_FIX_MAX_ACCURACY_M);
+  if ("error" in fix) {
+    throw ErrorResponse.validation(fix.error);
+  }
+  return fix;
+};
+
+/**
+ * @desc    Save a new delivery address, pinned to the door if lat and lng are sent
  * @route   POST /api/customers/me/addresses
  * @access  Customer
  */
@@ -249,6 +265,7 @@ export const addAddress = asyncHandler(
     if (!label || !line1 || !city || !state || !pincode) {
       throw ErrorResponse.validation("label, line1, city, state and pincode are all required");
     }
+    const pin = req.body.lat != null || req.body.lng != null ? addressFix(req.body) : null;
 
     const customer = await findCustomer({ _id: String(req.auth?.id) });
 
@@ -265,6 +282,8 @@ export const addAddress = asyncHandler(
           city: String(city).trim(),
           state: String(state).trim(),
           pincode: String(pincode).trim(),
+          location: pin?.point ?? null,
+          locationAccuracyM: pin?.accuracyM ?? null,
         })
       ).toObject(),
     );
@@ -275,5 +294,26 @@ export const addAddress = asyncHandler(
       message: "Address added",
       data: toAddressDto(saved),
     });
+  },
+);
+
+/**
+ * @desc    Pin a saved address to where the customer is standing (lat, lng, accuracy, mocked)
+ * @route   PATCH /api/customers/me/addresses/:id/location
+ * @access  Customer
+ */
+export const pinAddress = asyncHandler(
+  async (req: AuthedRequest, res: Response) => {
+    const pin = addressFix(req.body ?? {});
+    const address = await Address.findOneAndUpdate(
+      { _id: String(req.params.id), customerId: String(req.auth?.id) },
+      { $set: { location: pin.point, locationAccuracyM: pin.accuracyM } },
+      { returnDocument: "after" },
+    ).lean<Doc<IAddress>>();
+
+    if (!address) {
+      throw ErrorResponse.notFound("Address not found");
+    }
+    res.status(200).json({ success: true, data: toAddressDto(toRow(address)) });
   },
 );

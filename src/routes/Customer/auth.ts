@@ -6,6 +6,7 @@ import {
   listAddresses,
   loginCustomer,
   loginCustomerDev,
+  pinAddress,
   updateCustomerProfile,
 } from "../../controllers/customer.controller";
 import { authorize, protect } from "../../middleware/authmiddleware";
@@ -33,6 +34,12 @@ router.post(
   protect,
   authorize(ROLES.CUSTOMER),
   addAddress,
+);
+router.patch(
+  "/me/addresses/:id/location",
+  protect,
+  authorize(ROLES.CUSTOMER),
+  pinAddress,
 );
 
 export default router;

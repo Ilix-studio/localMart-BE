@@ -11,6 +11,8 @@ const allowOrigins = [
   "http://localhost:8083",
   "https://localmart.live",
   "https://www.localmart.live",
+  "https://admin.localmart.live",
+  "https://farmer.localmart.live",
 ];
 
 // Add environment-specific origins (comma-separated allowed)

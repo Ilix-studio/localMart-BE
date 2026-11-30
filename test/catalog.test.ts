@@ -97,6 +97,21 @@ describe("GET /api/products (public)", () => {
     );
   });
 
+  it("in live mode lists sold-out products too when asked, still only active ones", async () => {
+    await makeProduct({ productId: "in-stock", stockCount: 5 });
+    await makeProduct({ productId: "sold-out", stockCount: 0 });
+    await makeProduct({ productId: "retired", stockCount: 0, isActive: false });
+
+    const r = await api.call("GET", "/products?includeSoldOut=true");
+
+    assert.equal(r.status, 200);
+    assert.equal(r.body.meta.mode, "live");
+    assert.deepEqual(
+      r.body.data.map((p: { id: string }) => p.id).sort(),
+      ["in-stock", "sold-out"],
+    );
+  });
+
   it("rejects bad query parameters, naming the field", async () => {
     for (const query of ["category=bogus", "limit=101", "page=0", "limit=abc"]) {
       const r = await api.call("GET", `/products?${query}`);
@@ -145,6 +160,31 @@ describe("GET /api/products (public)", () => {
     const malformed = await api.call("GET", `/products/${encodeURIComponent("bad id!")}`);
     assert.equal(malformed.status, 400);
     assert.equal(malformed.body.details[0].path, "params.productId");
+  });
+});
+
+describe("GET /api/products/admin/catalog", () => {
+  it("lists out-of-stock products even in live mode, for an admin only", async () => {
+    await makeProduct({ productId: "in-stock", stockCount: 5 });
+    await makeProduct({ productId: "sold-out", stockCount: 0 });
+    await makeProduct({ productId: "medicine", stockCount: 0, category: "medicine" });
+    await makeProduct({ productId: "retired", stockCount: 0, isActive: false });
+    const admin = await makeAdmin();
+    const merchant = await makeMerchant();
+
+    const all = await api.call("GET", "/products/admin/catalog", { token: admin.token });
+    assert.equal(all.status, 200);
+    assert.deepEqual(
+      all.body.data.map((p: { id: string }) => p.id).sort(),
+      ["in-stock", "medicine", "sold-out"],
+    );
+    assert.equal(all.body.meta.total, 3);
+
+    const grocery = await api.call("GET", "/products/admin/catalog?category=grocery", { token: admin.token });
+    assert.deepEqual(grocery.body.data.map((p: { id: string }) => p.id).sort(), ["in-stock", "sold-out"]);
+
+    assert.equal((await api.call("GET", "/products/admin/catalog")).status, 401);
+    assert.equal((await api.call("GET", "/products/admin/catalog", { token: merchant.token })).status, 403);
   });
 });
 
