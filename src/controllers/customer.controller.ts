@@ -7,8 +7,9 @@ import Customer, { type ICustomer } from "../models/Customer";
 import { checkFix, type PositionFix } from "../utils/geo";
 import logger from "../utils/logger";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
-import { verifyFirebaseIdToken } from "../services/firebase.service";
+import { deleteFirebaseUser, verifyFirebaseIdToken } from "../services/firebase.service";
 import {
+  deleteCustomerAccount,
   signCustomerToken,
   toAddressDto,
   toCustomerProfile,
@@ -315,5 +316,24 @@ export const pinAddress = asyncHandler(
       throw ErrorResponse.notFound("Address not found");
     }
     res.status(200).json({ success: true, data: toAddressDto(toRow(address)) });
+  },
+);
+
+/**
+ * @desc    Delete the signed-in customer's account and personal data
+ * @route   DELETE /api/customers/me
+ * @access  Customer
+ *
+ * 409 while an order is still in progress. Order and payment records stay,
+ * stripped of the address (see deleteCustomerAccount).
+ */
+export const deleteCustomerProfile = asyncHandler(
+  async (req: AuthedRequest, res: Response) => {
+    const customerId = String(req.auth?.id);
+    const firebaseUid = await deleteCustomerAccount(customerId);
+    await deleteFirebaseUser(firebaseUid);
+
+    logger.info(`Customer account deleted: ${customerId}`);
+    res.status(200).json({ success: true, message: "Account deleted" });
   },
 );

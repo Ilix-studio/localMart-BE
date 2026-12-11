@@ -1,4 +1,4 @@
-# localMart-BEE
+# localMart-BE
 
 Express 5 + TypeScript API for the Local Mart customer, merchant, driver, farmer and admin apps. Data lives in MongoDB, accessed through Mongoose 9.
 
@@ -95,6 +95,7 @@ A banner shows exactly one of a picture (`image`, an http(s) URL) or a **design*
 Shops and doors carry GPS positions, stored as GeoJSON points (`[longitude, latitude]`, `geoPoint` in `src/models/shared/fields.ts`) with the accuracy the phone reported:
 
 - **Shop** (`Merchant.location`): set only by the shop photo. The merchant app takes the photo in its own camera (no gallery) and reads GPS at the shutter. `POST /api/merchants/me/shop/photo` (approved merchant, multipart: `photo` plus `lat`, `lng`, `accuracy`, `mocked`) is refused outside 10:00 to 17:00 India time by the server's clock (`requireShopPhotoHours`, before the file is read), and refuses a fix that is outside India, less precise than 50 m or from a mock-location app (`checkFix` in `src/utils/geo.ts`). The photo goes to Cloudinary (503 without it) and replaces the old one. `GET /api/merchants/me/shop` returns `photoUrl`, `photoTakenAt` and `location`. The rules are in `src/services/shop.service.ts`.
+- **Account deletion** (`DELETE /api/customers/me`): removes the customer, their addresses and cart, and the Firebase sign-in, in one transaction (`deleteCustomerAccount`, `customer.service.ts`). Orders and payments stay for accounting, with the address snapshot (label, street, door pin) overwritten; unpaid checkouts are cancelled. Answers 409 while an order is with a shop or a driver.
 - **Door** (`Address.location`): the customer pins it standing there, either when adding the address (`lat`, `lng`, `accuracy`, `mocked` with `POST /api/customers/me/addresses`) or later (`PATCH /api/customers/me/addresses/:id/location`). Indoors GPS is weaker, so the limit is 100 m. Checkout copies it onto each order (`Order.addressLocation`), like the rest of the address.
 - **Trips** (`src/services/route.service.ts`): `GET /api/drivers/me/deliveries?lat=&lng=` (the driver's position, optional) gives each delivery its `pickup` (and `shopPhotoUrl`), its `trip` (`toShop`, `toCustomer` as `{ km, minutes }`, and `etaMinutes` to the door) and Google Maps `navigation` links. With the driver's position, waiting deliveries come quickest-to-finish first. The door's exact position and link go only to the driver carrying the delivery.
 

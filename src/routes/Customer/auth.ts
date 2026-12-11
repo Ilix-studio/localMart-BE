@@ -2,6 +2,7 @@ import express from "express";
 
 import {
   addAddress,
+  deleteCustomerProfile,
   getCustomerProfile,
   listAddresses,
   loginCustomer,
@@ -23,6 +24,7 @@ router.post("/auth/dev", loginCustomerDev);
 // Signed-in customers
 router.get("/me", protect, authorize(ROLES.CUSTOMER), getCustomerProfile);
 router.patch("/me", protect, authorize(ROLES.CUSTOMER), updateCustomerProfile);
+router.delete("/me", protect, authorize(ROLES.CUSTOMER), deleteCustomerProfile);
 router.get(
   "/me/addresses",
   protect,

@@ -1,6 +1,7 @@
 import { DecodedIdToken } from "firebase-admin/auth";
 
 import { getFirebaseAuth } from "../config/firebaseAdmin";
+import logger from "../utils/logger";
 import { ERROR_CODES, ErrorCode } from "../utils/errorResponse";
 
 /**
@@ -44,5 +45,21 @@ export const verifyFirebaseIdToken = async (
       message: "Invalid or expired token",
       code: ERROR_CODES.TOKEN_INVALID,
     };
+  }
+};
+
+/**
+ * Removes the phone sign-in itself. Best effort: the customer's data is
+ * already gone, and a failure here only leaves an unused Firebase user, which
+ * is logged rather than shown to someone whose account is already deleted.
+ */
+export const deleteFirebaseUser = async (uid: string): Promise<void> => {
+  try {
+    await getFirebaseAuth().deleteUser(uid);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!message.includes("no user record")) {
+      logger.warn(`Could not delete Firebase user ${uid}: ${message}`);
+    }
   }
 };
