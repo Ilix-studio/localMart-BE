@@ -2,6 +2,7 @@ import app from "./app";
 import connectDB from "./config/dbConnection";
 import initFirebaseAdmin from "./config/firebaseAdmin";
 import { assertSafeConfig } from "./config/safety";
+import { ensureBuiltInCategories } from "./services/category.service";
 import { startFulfilmentSweeper } from "./services/fulfilment.service";
 import { startPaymentSweeper } from "./services/paymentReconcile.service";
 import { startRefundSweeper } from "./services/refund.service";
@@ -17,7 +18,8 @@ for (const warning of assertSafeConfig()) console.warn(`WARNING: ${warning}`);
 // Firebase Admin (non-fatal: logs and continues if credentials are missing)
 initFirebaseAdmin();
 
-connectDB().then(() => {
+connectDB().then(async () => {
+  await ensureBuiltInCategories();
   app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || "development"}`);

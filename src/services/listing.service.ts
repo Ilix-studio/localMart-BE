@@ -12,7 +12,10 @@ import {
   allowedCategories,
   canListCategory,
   knownMerchantTypes,
+  MERCHANT_TYPES,
+  type MerchantType,
 } from "../types/merchant.types";
+import { customCategorySlugs } from "./category.service";
 import { PageMeta, pageMeta } from "../utils/apiResponse";
 import ErrorResponse from "../utils/errorResponse";
 import logger from "../utils/logger";
@@ -329,6 +332,15 @@ export const toListingDto = (listing: ListingWithProduct): ListingDto => {
 };
 
 /**
+ * The aisles a shop may list in: those its business types allow, plus every
+ * category the admin added when it is a general store (which sells across aisles).
+ */
+const shopCategories = async (types: MerchantType[]): Promise<string[]> => [
+  ...allowedCategories(types),
+  ...(types.includes(MERCHANT_TYPES.GENERAL_STORE) ? await customCategorySlugs() : []),
+];
+
+/**
  * A merchant sells only in the aisles its business types allow: a vegetable
  * vendor has no medicines, a restaurant has no shelves.
  */
@@ -336,7 +348,8 @@ export const assertMayList = async (merchantId: string, category: string): Promi
   const types = knownMerchantTypes(await findBusinessTypes(merchantId));
   if (canListCategory(types, category)) return;
 
-  const allowed = allowedCategories(types);
+  const allowed = await shopCategories(types);
+  if (allowed.includes(category)) return;
   throw ErrorResponse.forbidden(
     allowed.length
       ? `Your business types can list products in: ${allowed.join(", ")}`
@@ -420,7 +433,7 @@ export const browseCatalogue = async (
   const { page, limit, ...filter } = query;
   const types = knownMerchantTypes(await findBusinessTypes(merchantId));
   const { rows, total } = await findProductPage(
-    { ...filter, categoryIn: allowedCategories(types) },
+    { ...filter, categoryIn: await shopCategories(types) },
     { page, limit },
   );
   const listed = await findListedProductRefs(

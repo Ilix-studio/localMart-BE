@@ -10,11 +10,10 @@ export const CATEGORY_SLUGS = {
   MEDICINE: "medicine",
 } as const;
 
-export type CategorySlug = (typeof CATEGORY_SLUGS)[keyof typeof CATEGORY_SLUGS];
+/** A category's slug: one of the built-in aisles, or any the admin added. */
+export type CategorySlug = string;
 
-export const CATEGORY_SLUG_VALUES = Object.values(
-  CATEGORY_SLUGS,
-) as CategorySlug[];
+export const BUILT_IN_SLUG_VALUES: string[] = Object.values(CATEGORY_SLUGS);
 
 /**
  * Below this, the client says how few are left rather than just "in stock".

@@ -18,6 +18,7 @@ import type {
   UpdateProductInput,
 } from "../validators/catalog.validator";
 import type { ProposalsQuery, ReviewProductInput } from "../validators/listing.validator";
+import { assertCategoryExists } from "./category.service";
 import { assertMayList, createListing, toOfferColumns } from "./listing.service";
 import { notifyAdmins, notifyMerchant } from "./notification.service";
 import {
@@ -171,6 +172,7 @@ export const createProduct = async (
   const { productId: chosen, variants, ...fields } = input;
   const productId = chosen ?? newProductId();
   assertValidProduct({ ...fields, productId, variants });
+  await assertCategoryExists(fields.category, fields.subCategory);
   if (chosen) await assertIdFree(chosen);
 
   const product = await insertProduct({ ...fields, productId }, variants);
@@ -196,6 +198,9 @@ export const updateProduct = async (
   // sets `variants` is still checked against the existing price.
   const current = currentState(product);
   assertValidProduct({ ...current, ...fields, variants: variants ?? current.variants });
+  if (fields.category !== undefined || fields.subCategory !== undefined) {
+    await assertCategoryExists(fields.category ?? current.category, fields.subCategory ?? current.subCategory);
+  }
 
   const updated = await saveProductChanges(product.id, fields, variants);
   logger.info(`Product updated: ${updated.productId} by admin ${admin.id}`);
@@ -267,6 +272,7 @@ export const proposeProduct = async (
   const { productId: chosen, variants, isActive: _ignored, ...fields } = input;
   const productId = chosen ?? newProductId();
   assertValidProduct({ ...fields, productId, variants });
+  await assertCategoryExists(fields.category, fields.subCategory);
   await assertMayList(merchantId, fields.category);
   if (chosen) await assertIdFree(chosen);
 

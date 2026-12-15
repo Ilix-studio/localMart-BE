@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { CATEGORY_SLUGS } from "../types/catalog.types";
 import { optionalParam, pagination, text } from "./common.validator";
 
 /** Most rows one list page or one stock sync may carry. */
@@ -11,6 +10,14 @@ export const MAX_SYNC_ROWS = 500;
 export const money = z.number().min(0).max(99_999_999.99).multipleOf(0.01);
 export const stockCount = z.number().int().min(0).max(1_000_000);
 export const variantKey = text(40);
+
+/** A category's slug; whether it exists is checked against the database. */
+export const categorySlug = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(60)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and dashes");
 
 /** Public product ids go in URLs, so they are slugs: "fresh-tomato". */
 const productSlug = z
@@ -53,7 +60,7 @@ const variantSchema = z
 const productFields = {
   name: text(120),
   image: text(2048),
-  category: z.enum(CATEGORY_SLUGS),
+  category: categorySlug,
   subCategory: text(60),
   price: money.nullable(),
   stockCount: stockCount.nullable(),
@@ -97,7 +104,7 @@ export const updateProductSchema = z
   });
 
 export const listProductsQuery = z.object({
-  category: optionalParam(z.enum(CATEGORY_SLUGS)),
+  category: optionalParam(categorySlug),
   subCategory: optionalParam(text(60)),
   search: optionalParam(text(100)),
   /** "true" lists only what can be bought now. Live mode always does. */

@@ -13,7 +13,6 @@ import {
   PROFILE_STATUS,
   ProfileStatus,
   Role,
-  devSkipsApproval,
   isProfileActive,
 } from "../types/auth.types";
 
@@ -136,7 +135,7 @@ export interface PartnerProfile {
 
 /** An active account whose profile has been approved may trade. */
 export const canOperate = (partner: PartnerRow): boolean =>
-  partner.isActive && (devSkipsApproval() || isProfileActive(partner.profileStatus as ProfileStatus));
+  partner.isActive && isProfileActive(partner.profileStatus as ProfileStatus);
 
 export const readDocuments = (partner: PartnerRow): PartnerDocument[] =>
   Array.isArray(partner.documents)

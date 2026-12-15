@@ -11,7 +11,6 @@ import {
   APPROVAL_STATUS,
   ApprovalStatus,
   CATEGORY_SLUGS,
-  CATEGORY_SLUG_VALUES,
   CategorySlug,
   LOW_STOCK_THRESHOLD,
 } from "../types/catalog.types";
@@ -640,10 +639,6 @@ export const toRestaurantDto = (r: RestaurantRow): RestaurantDto => ({
   signatureDishes: r.signatureDishes,
 });
 
-export const isCategorySlug = (value: unknown): value is CategorySlug =>
-  typeof value === "string" &&
-  CATEGORY_SLUG_VALUES.includes(value as CategorySlug);
-
 /**
  * How the catalog treats stock.
  *
@@ -740,9 +735,8 @@ export const validateProduct = (
 
   if (isBlank(product.name)) return "Please add a name";
   if (isBlank(product.image)) return "Please add an image";
-  if (!isCategorySlug(product.category)) {
-    return `category must be one of: ${CATEGORY_SLUG_VALUES.join(", ")}`;
-  }
+  // That the category exists is checked against the database (category.service).
+  if (isBlank(product.category)) return "category is required";
   if (isBlank(product.subCategory)) return "subCategory is required";
 
   if (hasVariants && hasFixedPrice) {

@@ -1,7 +1,7 @@
 import { Schema, model } from "mongoose";
 
 import { id, text, money, count, options } from "./shared/fields";
-import { APPROVAL_STATUS, CATEGORY_SLUG_VALUES } from "../types/catalog.types";
+import { APPROVAL_STATUS } from "../types/catalog.types";
 import { type Doc } from "./db";
 
 /**
@@ -75,7 +75,7 @@ const ProductSchema = new Schema<Doc<IProduct>>(
     productId: { type: String, required: true },
     name: { type: String, required: true },
     image: { type: String, required: true },
-    category: { type: String, required: true, enum: CATEGORY_SLUG_VALUES },
+    category: { type: String, required: true },
     subCategory: { type: String, required: true },
     price: { ...money, default: null },
     stockCount: { ...count, default: null },

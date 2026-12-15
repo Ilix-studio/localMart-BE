@@ -61,15 +61,6 @@ export const PROFILE_STATUS_VALUES = Object.values(
 export const isProfileActive = (status: ProfileStatus): boolean =>
   status === PROFILE_STATUS.APPROVED;
 
-/**
- * DEVELOPMENT ONLY: lets a merchant or driver trade without documents or admin approval. Off unless
- * ALLOW_DEV_LOGIN=true AND NODE_ENV is exactly "development" (unset counts as development, as in Express), so
- * tests, staging and production can never have it on, whatever a copied .env says. The server also refuses to
- * start in production with the flag set (config/safety.ts).
- */
-export const devSkipsApproval = (): boolean =>
-  (process.env.NODE_ENV ?? "development") === "development" && process.env.ALLOW_DEV_LOGIN === "true";
-
 /** How a partner proved who they are. */
 export const AUTH_PROVIDERS = {
   PASSWORD: "password",

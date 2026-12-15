@@ -3,7 +3,7 @@ import Merchant from "../models/Merchant";
 import Order from "../models/Order";
 import { Doc } from "../models/db";
 import type { IOrder } from "../models/Order";
-import { devSkipsApproval, PROFILE_STATUS } from "../types/auth.types";
+import { PROFILE_STATUS } from "../types/auth.types";
 import { DRIVER_AVAILABILITY, heartbeatTtlSeconds } from "../types/driver.types";
 import type { LatLng } from "../types/geo.types";
 import { DRIVER_ACTIVE_STATUSES, ORDER_STATUS } from "../types/order.types";
@@ -50,7 +50,7 @@ const rankedDrivers = async (shop: LatLng | null, excluded: string[], now: Date)
       // Only a driver who is free and was heard from lately: never a ghost whose app is gone.
       availabilityStatus: DRIVER_AVAILABILITY.ONLINE,
       lastHeartbeatAt: { $gte: new Date(now.getTime() - heartbeatTtlSeconds() * 1000) },
-      ...(devSkipsApproval() ? {} : { profileStatus: PROFILE_STATUS.APPROVED }),
+      profileStatus: PROFILE_STATUS.APPROVED,
       _id: { $nin: [...excluded, ...busy] },
     },
     { location: 1, locationAt: 1 },
