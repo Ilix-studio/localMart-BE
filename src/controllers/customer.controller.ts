@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import { z } from "zod";
 import asyncHandler from "express-async-handler";
 
 import { Doc, toRow } from "../models/db";
@@ -6,6 +7,7 @@ import Address, { type IAddress } from "../models/Address";
 import Customer, { type ICustomer } from "../models/Customer";
 import { checkFix, type PositionFix } from "../utils/geo";
 import logger from "../utils/logger";
+import { parseRequest } from "../utils/parseRequest";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { deleteFirebaseUser, verifyFirebaseIdToken } from "../services/firebase.service";
 import {
@@ -115,6 +117,35 @@ export const getCustomerProfile = asyncHandler(
   },
 );
 
+/** Trimmed, with runs of spaces collapsed, so "  Rama   Nagar " is stored as "Rama Nagar". */
+const text = (what: string, min: number, max: number) =>
+  z
+    .string({ error: `${what} is required` })
+    .transform((v) => v.replace(/\s+/g, " ").trim())
+    .pipe(
+      z
+        .string()
+        .min(min, `${what} must be at least ${min} characters`)
+        .max(max, `${what} must be at most ${max} characters`),
+    );
+
+/** City and state: letters, spaces, dots, hyphens and apostrophes. */
+const place = (what: string) => text(what, 2, 60).refine((v) => /^[\p{L}][\p{L} .'-]*$/u.test(v), `${what} can only have letters`);
+
+const profileBody = z.object({
+  name: text("Name", 2, 80).refine((v) => !/\d/.test(v), "Name cannot have numbers").optional(),
+  email: z.string().trim().toLowerCase().max(254).email("Enter a valid email").optional(),
+  area: text("Area", 2, 60).optional(),
+});
+
+const addressBody = z.object({
+  label: text("Label", 2, 30),
+  line1: text("Address", 5, 200),
+  city: place("City"),
+  state: place("State"),
+  pincode: z.string({ error: "Pincode is required" }).trim().regex(/^[1-9]\d{5}$/, "Pincode must be 6 digits and cannot start with 0"),
+});
+
 /**
  * @desc    Update name, email or delivery area
  * @route   PATCH /api/customers/me
@@ -122,7 +153,8 @@ export const getCustomerProfile = asyncHandler(
  */
 export const updateCustomerProfile = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const { name, email, area } = req.body;
+    const { body } = parseRequest(req, { body: profileBody });
+    const { name, email, area } = body;
 
     const found = await findCustomer({ _id: String(req.auth?.id) });
 
@@ -132,9 +164,9 @@ export const updateCustomerProfile = asyncHandler(
 
     // phoneNumber and firebaseUid are owned by Firebase, never by this route.
     const customer = await updateCustomer(found.id, {
-      ...(name !== undefined ? { name: String(name).trim() } : {}),
-      ...(email !== undefined ? { email: String(email).toLowerCase().trim() } : {}),
-      ...(area !== undefined ? { area: String(area).trim() } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(email !== undefined ? { email } : {}),
+      ...(area !== undefined ? { area } : {}),
     });
 
     res.status(200).json({
@@ -191,11 +223,7 @@ const addressFix = (body: Record<string, unknown>): PositionFix => {
  */
 export const addAddress = asyncHandler(
   async (req: AuthedRequest, res: Response) => {
-    const { label, line1, city, state, pincode } = req.body;
-
-    if (!label || !line1 || !city || !state || !pincode) {
-      throw ErrorResponse.validation("label, line1, city, state and pincode are all required");
-    }
+    const { label, line1, city, state, pincode } = parseRequest(req, { body: addressBody }).body;
     const pin = req.body.lat != null || req.body.lng != null ? addressFix(req.body) : null;
 
     const customer = await findCustomer({ _id: String(req.auth?.id) });
@@ -208,11 +236,11 @@ export const addAddress = asyncHandler(
       (
         await Address.create({
           customerId: customer.id,
-          label: String(label).trim(),
-          line1: String(line1).trim(),
-          city: String(city).trim(),
-          state: String(state).trim(),
-          pincode: String(pincode).trim(),
+          label,
+          line1,
+          city,
+          state,
+          pincode,
           location: pin?.point ?? null,
           locationAccuracyM: pin?.accuracyM ?? null,
         })

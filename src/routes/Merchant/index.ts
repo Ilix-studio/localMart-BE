@@ -1,4 +1,5 @@
 import merchantController from "../../controllers/merchant.controller";
+import { deleteMerchantProfile } from "../../controllers/partnerAccount.controller";
 import { shopPhotoUpload } from "../../config/multerConfig";
 import {
   getShop,
@@ -23,6 +24,9 @@ const router = createPartnerRouter(merchantController, ROLES.MERCHANT, { passwor
 
 // The shop's name and open switch are readable while the profile is held, so
 // the app can show where the merchant stands; everything that trades is not.
+// Open to a held merchant too: someone whose documents were refused can still leave.
+router.delete("/me", protect, authorize(ROLES.MERCHANT), deleteMerchantProfile);
+
 router.get("/me/shop", protect, authorize(ROLES.MERCHANT), getShop);
 
 const approvedMerchant = [protect, authorize(ROLES.MERCHANT), requireApprovedProfile];

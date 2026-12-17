@@ -74,6 +74,18 @@ export const createPartnerController = (
     if (String(password).length < 6) {
       throw ErrorResponse.validation("Password must be at least 6 characters");
     }
+    if (String(password).length > 128) {
+      throw ErrorResponse.validation("Password must be at most 128 characters");
+    }
+
+    const cleanName = String(name).replace(/\s+/g, " ").trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      throw ErrorResponse.validation("Name must be 2 to 80 characters");
+    }
+
+    if (String(email).trim().length > 254) {
+      throw ErrorResponse.validation("Please add a valid email");
+    }
 
     const normalisedEmail = String(email).toLowerCase().trim();
 
@@ -97,7 +109,7 @@ export const createPartnerController = (
     // profileStatus is never taken from the body — a registration that could
     // set it to "approved" would hand out an unreviewed partner.
     const partner = await repo.create({
-      name: String(name).trim(),
+      name: cleanName,
       email: normalisedEmail,
       password: await hashPassword(String(password)),
       phoneNumber: phoneNumber ? String(phoneNumber).trim() : undefined,

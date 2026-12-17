@@ -1,4 +1,5 @@
 import driverController from "../../controllers/driver.controller";
+import { deleteDriverProfile } from "../../controllers/partnerAccount.controller";
 import {
   advanceDelivery,
   heartbeat,
@@ -18,6 +19,9 @@ import { createPartnerRouter } from "../partnerRoutes";
 import { ROLES } from "../../types/auth.types";
 
 const router = createPartnerRouter(driverController, ROLES.DRIVER);
+
+// Open to a held driver too: someone whose documents were refused can still leave.
+router.delete("/me", protect, authorize(ROLES.DRIVER), deleteDriverProfile);
 
 // Deliveries are work, so they sit behind an approved profile.
 const approvedDriver = [protect, authorize(ROLES.DRIVER), requireApprovedProfile];
