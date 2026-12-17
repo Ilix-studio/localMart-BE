@@ -34,6 +34,7 @@ export interface PartnerRow {
   /** Null only for a farmer who signed up with a phone OTP. */
   email: string | null;
   phoneNumber: string | null;
+  phoneVerified?: boolean;
   /** Left out unless the read asks for it (`withPassword`). */
   password?: string | null;
   provider: string;
@@ -63,7 +64,7 @@ export interface PartnerRepo {
   findById(id: string, withPassword?: boolean): Promise<PartnerRow | null>;
   findByEmail(email: string, withPassword?: boolean): Promise<PartnerRow | null>;
   findByFirebaseUid(uid: string): Promise<PartnerRow | null>;
-  /** Only accounts created by phone OTP, whose number was proved rather than typed. */
+  /** Only accounts whose number was proved by a phone OTP (`provider` phone or `phoneVerified`), not just typed. */
   findByVerifiedPhone(phoneNumber: string): Promise<PartnerRow | null>;
   create(data: Record<string, unknown>): Promise<PartnerRow>;
   /** The partner as changed. A partner deleted meanwhile is a 404. */
@@ -87,7 +88,8 @@ const repoFor = (partners: PartnerModel): PartnerRepo => {
     findById: (id, withPassword) => findOne({ _id: id }, withPassword),
     findByEmail: (email, withPassword) => findOne({ email }, withPassword),
     findByFirebaseUid: (firebaseUid) => findOne({ firebaseUid }),
-    findByVerifiedPhone: (phoneNumber) => findOne({ phoneNumber, provider: "phone" }),
+    findByVerifiedPhone: (phoneNumber) =>
+      findOne({ phoneNumber, $or: [{ provider: "phone" }, { phoneVerified: true }] }),
     create: async (data) => {
       const doc = await partners.create(data);
       // A create hands back every field, the hash included; drop it here too.

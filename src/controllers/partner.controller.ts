@@ -60,12 +60,14 @@ export const createPartnerController = (
   extras?: SignupExtras,
 ) => ({
   /**
-   * @desc    Register a partner. The profile starts held.
+   * @desc    Register a partner. The profile starts held. With `phoneIdToken`
+   *          (a Firebase phone-OTP ID token for the number typed) the phone is
+   *          stored as verified, so a later text-message sign-in finds this account.
    * @route   POST /register
    * @access  Public
    */
   register: asyncHandler(async (req: Request, res: Response) => {
-    const { name, email, password, phoneNumber } = req.body;
+    const { name, email, password, phoneNumber, phoneIdToken } = req.body;
 
     if (!name || !email || !password) {
       throw ErrorResponse.validation("Name, email and password are required");
@@ -106,13 +108,38 @@ export const createPartnerController = (
       throw ErrorResponse.validation(extra.error);
     }
 
+    // Only the decoded token proves the number; the typed one must match it.
+    let verifiedPhone: { phone: string; uid: string } | undefined;
+    if (phoneIdToken) {
+      const verified = await verifyFirebaseIdToken(String(phoneIdToken));
+      if (!verified.ok) {
+        logger.info(`Failed ${label} registration: phone token rejected`);
+        throw new ErrorResponse(verified.message, verified.status, verified.code);
+      }
+      const { uid, phone_number } = verified.decoded;
+      if (!phone_number) {
+        throw ErrorResponse.validation("A verified phone number is required");
+      }
+      const phone = phone_number.replace(/\D/g, "").slice(-10);
+      if (phoneNumber && String(phoneNumber).trim() !== phone) {
+        throw ErrorResponse.validation("The verified phone number does not match the one entered");
+      }
+      if ((await repo.findByFirebaseUid(uid)) ?? (await repo.findByVerifiedPhone(phone))) {
+        throw ErrorResponse.conflict(
+          `A ${label.toLowerCase()} with this phone number already exists. Sign in with a text-message code.`,
+        );
+      }
+      verifiedPhone = { phone, uid };
+    }
+
     // profileStatus is never taken from the body — a registration that could
     // set it to "approved" would hand out an unreviewed partner.
     const partner = await repo.create({
       name: cleanName,
       email: normalisedEmail,
       password: await hashPassword(String(password)),
-      phoneNumber: phoneNumber ? String(phoneNumber).trim() : undefined,
+      phoneNumber: verifiedPhone?.phone ?? (phoneNumber ? String(phoneNumber).trim() : undefined),
+      ...(verifiedPhone ? { phoneVerified: true, firebaseUid: verifiedPhone.uid } : {}),
       provider: AUTH_PROVIDERS.PASSWORD,
       profileStatus: PROFILE_STATUS.PENDING_DOCUMENTS,
       ...(extra?.data ?? {}),
@@ -327,6 +354,7 @@ export const createPartnerController = (
       : await repo.create({
           name: String(name ?? "").trim() || label,
           phoneNumber: phone,
+          phoneVerified: true,
           firebaseUid: uid,
           provider: AUTH_PROVIDERS.PHONE,
           profileStatus: PROFILE_STATUS.PENDING_DOCUMENTS,

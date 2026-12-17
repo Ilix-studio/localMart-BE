@@ -14,6 +14,8 @@ export interface PartnerFields {
   /** Null only for an account created with a phone OTP. */
   email: string | null;
   phoneNumber: string | null;
+  /** The number was proved by a text-message code (a phone sign-up, or an email sign-up that verified it). */
+  phoneVerified: boolean;
   /** Absent on Google- and phone-only accounts. Left out of reads like Admin's. */
   password?: string | null;
   provider: string;
@@ -36,6 +38,7 @@ export const partnerFields = {
   name: { type: String, required: true },
   email: text,
   phoneNumber: text,
+  phoneVerified: { type: Boolean, default: false },
   password: { type: String, default: null, select: false },
   provider: {
     type: String,
