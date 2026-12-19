@@ -5,6 +5,7 @@ import {
   TokenOwner,
   removeDeviceToken,
   saveDeviceToken,
+  sendTestPush,
 } from "../services/notification.service";
 import { AuthedRequest, ROLES } from "../types/auth.types";
 import ErrorResponse from "../utils/errorResponse";
@@ -50,4 +51,24 @@ export const enableOrderAlerts = asyncHandler(async (req: AuthedRequest, res: Re
 export const disableOrderAlerts = asyncHandler(async (req: AuthedRequest, res: Response) => {
   await removeDeviceToken(ownerFor(req), readToken(req));
   res.status(200).json({ success: true, message: "Order alerts disabled" });
+});
+
+/**
+ * @desc    Send a test alert to the caller's own devices and say what FCM answered, so a phone can check that
+ *          alerts reach it (on a new build, after a Firebase change). Unlike order alerts it waits and reports.
+ * @route   POST /api/notifications/test
+ * @access  Admin, Merchant, Driver, Customer
+ */
+export const sendTestAlert = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  let result;
+  try {
+    result = await sendTestPush(ownerFor(req));
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    throw ErrorResponse.unavailable(
+      `Alerts can't be sent right now${typeof code === "string" ? ` (${code})` : ""}. Firebase isn't reachable or isn't set up on the server.`,
+      err,
+    );
+  }
+  res.status(200).json({ success: true, data: result });
 });

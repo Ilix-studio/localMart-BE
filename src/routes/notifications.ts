@@ -1,6 +1,6 @@
 import express from "express";
 
-import { disableOrderAlerts, enableOrderAlerts } from "../controllers/notification.controller";
+import { disableOrderAlerts, enableOrderAlerts, sendTestAlert } from "../controllers/notification.controller";
 import { authorize, protect } from "../middleware/authmiddleware";
 import { ROLES } from "../types/auth.types";
 
@@ -11,5 +11,6 @@ router.use(protect, authorize(ROLES.ADMIN, ROLES.MERCHANT, ROLES.DRIVER, ROLES.C
 
 router.post("/token", enableOrderAlerts);
 router.delete("/token", disableOrderAlerts);
+router.post("/test", sendTestAlert);
 
 export default router;

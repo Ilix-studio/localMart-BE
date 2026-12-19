@@ -63,6 +63,28 @@ const tokensOf = async ({
 };
 
 /**
+ * Sends one message to these tokens through FCM and drops the ones it reports
+ * as dead. Throws when Firebase isn't set up or FCM can't be reached.
+ */
+const sendToTokens = async (tokens: string[], message: PushMessage) => {
+  const result = await getFirebaseMessaging().sendEachForMulticast({
+    tokens,
+    notification: { title: message.title, body: message.body },
+    data: message.data,
+    // The Merchant and Driver apps make an "orders" channel (loud, shown over other apps); high priority wakes a sleeping phone.
+    android: { priority: "high", notification: { channelId: "orders", sound: "default" } },
+  });
+
+  const stale = tokens.filter(
+    (_, i) => DEAD_TOKEN_CODES.has(result.responses[i].error?.code ?? ""),
+  );
+  if (stale.length > 0) {
+    await DeviceToken.deleteMany({ token: { $in: stale } });
+  }
+  return result;
+};
+
+/**
  * Sends one message to every device of the recipients, and drops the tokens
  * FCM reports as dead. Never throws: callers fire-and-forget this after their
  * write has committed, and a push problem must not touch it.
@@ -76,20 +98,7 @@ const pushToDevices = async (
     const tokens = await tokensOf(recipients);
     if (tokens.length === 0) return;
 
-    const result = await getFirebaseMessaging().sendEachForMulticast({
-      tokens,
-      notification: { title: message.title, body: message.body },
-      data: message.data,
-      // The Merchant and Driver apps make an "orders" channel (loud, shown over other apps); high priority wakes a sleeping phone.
-      android: { priority: "high", notification: { channelId: "orders", sound: "default" } },
-    });
-
-    const stale = tokens.filter(
-      (_, i) => DEAD_TOKEN_CODES.has(result.responses[i].error?.code ?? ""),
-    );
-    if (stale.length > 0) {
-      await DeviceToken.deleteMany({ token: { $in: stale } });
-    }
+    const result = await sendToTokens(tokens, message);
 
     logger.info(
       `${label} push: ${result.successCount} sent, ${result.failureCount} failed`,
@@ -139,6 +148,35 @@ export const notifyCustomer = (customerId: string, message: PushMessage, label: 
 /** Pushes to one driver's devices. Never throws (see pushToDevices). */
 export const notifyDriver = (driverId: string, message: PushMessage, label: string): Promise<void> =>
   pushToDevices({ driverIds: [driverId] }, message, label);
+
+/** What a test alert did: how many of the caller's devices FCM took, and its error codes for the rest. */
+export interface TestPushResult {
+  devices: number;
+  sent: number;
+  failed: number;
+  errors: string[];
+}
+
+/**
+ * Sends a test alert to the caller's own devices and waits for FCM's answer, so a phone can check that
+ * alerts reach it. Unlike the order alerts it reports failures; it throws when Firebase isn't set up.
+ */
+export const sendTestPush = async (owner: TokenOwner): Promise<TestPushResult> => {
+  const tokens: string[] = await DeviceToken.distinct("token", { [ownerColumn(owner)]: owner.id });
+  if (tokens.length === 0) return { devices: 0, sent: 0, failed: 0, errors: [] };
+
+  const result = await sendToTokens(tokens, {
+    title: "Test alert",
+    body: "Alerts reach this phone. Order updates will arrive like this.",
+    data: { type: "test" },
+  });
+  const errors = [...new Set(result.responses.flatMap((r) => (r.error ? [r.error.code] : [])))];
+  logger.info(`Test push for ${owner.kind} ${owner.id}: ${result.successCount} sent, ${result.failureCount} failed`, {
+    event: "push.test",
+    errors,
+  });
+  return { devices: tokens.length, sent: result.successCount, failed: result.failureCount, errors };
+};
 
 /**
  * Stores a device token on the signed-in admin, merchant or driver (de-duped, capped).
